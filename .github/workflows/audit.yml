@@ -27,7 +27,8 @@ jobs:
           MODAL_TOKEN_ID: \${{ secrets.MODAL_TOKEN_ID }}
           MODAL_TOKEN_SECRET: \${{ secrets.MODAL_TOKEN_SECRET }}
         run: |
-          modal run audit_setups.py | tee audit_output.txt
+          set -o pipefail
+          modal run audit_setups.py 2>&1 | tee audit_output.txt
           {
             echo "## Setup Attribution Report"
             echo '```text'
@@ -44,7 +45,12 @@ jobs:
           python - <<'EOF'
           import os, html, requests
 
-          raw = open("audit_output.txt").read()
+          token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+          chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+          assert token, "Missing TELEGRAM_BOT_TOKEN secret"
+          assert chat_id, "Missing TELEGRAM_CHAT_ID secret"
+
+          raw = open("audit_output.txt").read() if os.path.exists("audit_output.txt") else "NO_OUTPUT_FILE"
           lines = [
               l for l in raw.splitlines()
               if any(k in l for k in ("TOTAL_SIGNALS_DOCS", "NO_CLOSED_SIGNALS", "setup_id", "BATCH_", "S0", "S1", "S2", "S3", "M0", "M1"))
@@ -53,9 +59,10 @@ jobs:
           msg = f"📊 <b>Rupaiyya Setup Attribution Audit</b>\n<pre>{html.escape(body[:3800])}</pre>"
 
           r = requests.post(
-              f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN']}/sendMessage",
-              json={"chat_id": os.environ["TELEGRAM_CHAT_ID"], "text": msg, "parse_mode": "HTML"},
+              f"https://api.telegram.org/bot{token}/sendMessage",
+              json={"chat_id": chat_id, "text": msg, "parse_mode": "HTML"},
               timeout=20,
           )
+          print("TELEGRAM_STATUS:", r.status_code, r.text)
           r.raise_for_status()
           EOF
