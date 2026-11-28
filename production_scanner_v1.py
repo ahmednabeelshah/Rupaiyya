@@ -1,0 +1,982 @@
+import json, os, urllib.request
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+import numpy as np
+import pandas as pd
+import modal
+app = modal.App("rupaiyya-prod-scanner")
+IST = ZoneInfo("Asia/Kolkata")
+FAPI_BASE = "https://fapi.binance.com"
+UNIVERSE_51 = ["1000BONKUSDT","1000PEPEUSDT","1000SHIBUSDT","AAVEUSDT","ADAUSDT","APEUSDT","APTUSDT","ARBUSDT","ATOMUSDT","AVAXUSDT","BCHUSDT","BNBUSDT","BTCUSDT","CRVUSDT","DOGEUSDT","DOTUSDT","DYDXUSDT","ENAUSDT","ETCUSDT","ETHFIUSDT","ETHUSDT","FETUSDT","FILUSDT","GALAUSDT","HBARUSDT","INJUSDT","JUPUSDT","LDOUSDT","LINKUSDT","LTCUSDT","NEARUSDT","ONDOUSDT","OPUSDT","ORDIUSDT","PENDLEUSDT","RENDERUSDT","SANDUSDT","SEIUSDT","SKYUSDT","SOLUSDT","SONICUSDT","STXUSDT","SUIUSDT","TAOUSDT","TIAUSDT","TRXUSDT","UNIUSDT","WIFUSDT","WLDUSDT","XLMUSDT","XRPUSDT"]
+SETUPS = [
+  {
+    "rank": 1,
+    "setup_id": "S01_IND_RSI_ADX_12_15",
+    "family": "IND_RSI_ADX",
+    "L": 12,
+    "vol_mult": 1.3,
+    "thresh": 1.5,
+    "sl_atr": 0.5,
+    "stop_bars": 3,
+    "tp1_r": 3.0,
+    "tp2_r": 3.5,
+    "max_hold_bars": 48,
+    "batch_id": "BATCH_1_S01_S10",
+    "ttl_seconds": 2700,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 2,
+    "setup_id": "S02_BRK_2WAY_96",
+    "family": "BRK_2WAY",
+    "L": 96,
+    "vol_mult": 1.3,
+    "thresh": 1.5,
+    "sl_atr": 0.5,
+    "stop_bars": 3,
+    "tp1_r": 3.0,
+    "tp2_r": 3.5,
+    "max_hold_bars": 48,
+    "batch_id": "BATCH_1_S01_S10",
+    "ttl_seconds": 2700,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 3,
+    "setup_id": "S03_BRK_2WAY_24",
+    "family": "BRK_2WAY",
+    "L": 24,
+    "vol_mult": 1.3,
+    "thresh": 1.5,
+    "sl_atr": 0.5,
+    "stop_bars": 0,
+    "tp1_r": 3.0,
+    "tp2_r": 3.5,
+    "max_hold_bars": 48,
+    "batch_id": "BATCH_1_S01_S10",
+    "ttl_seconds": 2700,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 4,
+    "setup_id": "S04_BRK_2WAY_48",
+    "family": "BRK_2WAY",
+    "L": 48,
+    "vol_mult": 1.3,
+    "thresh": 1.5,
+    "sl_atr": 0.5,
+    "stop_bars": 0,
+    "tp1_r": 3.0,
+    "tp2_r": 3.5,
+    "max_hold_bars": 48,
+    "batch_id": "BATCH_1_S01_S10",
+    "ttl_seconds": 2700,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 5,
+    "setup_id": "S05_BRK_2WAY_120",
+    "family": "BRK_2WAY",
+    "L": 120,
+    "vol_mult": 1.3,
+    "thresh": 1.5,
+    "sl_atr": 0.5,
+    "stop_bars": 3,
+    "tp1_r": 3.0,
+    "tp2_r": 3.5,
+    "max_hold_bars": 48,
+    "batch_id": "BATCH_1_S01_S10",
+    "ttl_seconds": 2700,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 6,
+    "setup_id": "S06_SMC_FVG_DISP_12",
+    "family": "SMC_FVG_DISP",
+    "L": 12,
+    "vol_mult": 1.3,
+    "thresh": 1.8,
+    "sl_atr": 0.65,
+    "stop_bars": 0,
+    "tp1_r": 3.0,
+    "tp2_r": 3.5,
+    "max_hold_bars": 48,
+    "batch_id": "BATCH_1_S01_S10",
+    "ttl_seconds": 2700,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 7,
+    "setup_id": "S07_IND_SQZ_BRK_120",
+    "family": "IND_SQZ_BRK",
+    "L": 120,
+    "vol_mult": 1.3,
+    "thresh": 1.5,
+    "sl_atr": 0.35,
+    "stop_bars": 0,
+    "tp1_r": 3.0,
+    "tp2_r": 3.5,
+    "max_hold_bars": 48,
+    "batch_id": "BATCH_1_S01_S10",
+    "ttl_seconds": 2700,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 8,
+    "setup_id": "S08_SMC_BOS_12",
+    "family": "SMC_BOS",
+    "L": 12,
+    "vol_mult": 1.3,
+    "thresh": 1.8,
+    "sl_atr": 0.65,
+    "stop_bars": 3,
+    "tp1_r": 3.0,
+    "tp2_r": 3.5,
+    "max_hold_bars": 48,
+    "batch_id": "BATCH_1_S01_S10",
+    "ttl_seconds": 2700,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 9,
+    "setup_id": "S09_IND_RSI_ADX_12_12",
+    "family": "IND_RSI_ADX",
+    "L": 12,
+    "vol_mult": 1.3,
+    "thresh": 1.2,
+    "sl_atr": 0.5,
+    "stop_bars": 0,
+    "tp1_r": 3.0,
+    "tp2_r": 3.5,
+    "max_hold_bars": 48,
+    "batch_id": "BATCH_1_S01_S10",
+    "ttl_seconds": 2700,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 10,
+    "setup_id": "S10_IND_RSI_ADX_12_18",
+    "family": "IND_RSI_ADX",
+    "L": 12,
+    "vol_mult": 1.3,
+    "thresh": 1.8,
+    "sl_atr": 0.5,
+    "stop_bars": 0,
+    "tp1_r": 3.0,
+    "tp2_r": 3.5,
+    "max_hold_bars": 48,
+    "batch_id": "BATCH_1_S01_S10",
+    "ttl_seconds": 2700,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 11,
+    "setup_id": "S11_VOL_OBV_IMP_48_50_T610_H36",
+    "family": "VOL_OBV_IMP",
+    "L": 48,
+    "vz_th": 5.0,
+    "vol_mult": 1.3,
+    "body_min": 0.6,
+    "sl_atr": 1.35,
+    "tp1_r": 6.0,
+    "tp2_r": 10.0,
+    "max_hold_bars": 36,
+    "trail_lock_r": 2.0,
+    "batch_id": "BATCH_2_S11_S20",
+    "ttl_seconds": 1800,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 12,
+    "setup_id": "S12_VOL_OBV_IMP_48_50_T610_H36",
+    "family": "VOL_OBV_IMP",
+    "L": 48,
+    "vz_th": 5.0,
+    "vol_mult": 1.3,
+    "body_min": 0.6,
+    "sl_atr": 1.35,
+    "tp1_r": 6.0,
+    "tp2_r": 10.0,
+    "max_hold_bars": 36,
+    "trail_lock_r": 1.5,
+    "batch_id": "BATCH_2_S11_S20",
+    "ttl_seconds": 1800,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 13,
+    "setup_id": "S13_VOL_OBV_IMP_48_50_T510_H36",
+    "family": "VOL_OBV_IMP",
+    "L": 48,
+    "vz_th": 5.0,
+    "vol_mult": 1.3,
+    "body_min": 0.6,
+    "sl_atr": 1.35,
+    "tp1_r": 5.0,
+    "tp2_r": 10.0,
+    "max_hold_bars": 36,
+    "trail_lock_r": 2.0,
+    "batch_id": "BATCH_2_S11_S20",
+    "ttl_seconds": 1800,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 14,
+    "setup_id": "S14_VOL_OBV_IMP_48_50_T610_H36",
+    "family": "VOL_OBV_IMP",
+    "L": 48,
+    "vz_th": 5.0,
+    "vol_mult": 1.3,
+    "body_min": 0.6,
+    "sl_atr": 1.35,
+    "tp1_r": 6.0,
+    "tp2_r": 10.0,
+    "max_hold_bars": 36,
+    "trail_lock_r": 1.25,
+    "batch_id": "BATCH_2_S11_S20",
+    "ttl_seconds": 1800,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 15,
+    "setup_id": "S15_VOL_OBV_IMP_48_50_T610_H36",
+    "family": "VOL_OBV_IMP",
+    "L": 48,
+    "vz_th": 5.0,
+    "vol_mult": 1.3,
+    "body_min": 0.6,
+    "sl_atr": 1.35,
+    "tp1_r": 6.0,
+    "tp2_r": 10.0,
+    "max_hold_bars": 36,
+    "trail_lock_r": 1.0,
+    "batch_id": "BATCH_2_S11_S20",
+    "ttl_seconds": 1800,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 16,
+    "setup_id": "S16_VOL_OBV_IMP_48_50_T510_H36",
+    "family": "VOL_OBV_IMP",
+    "L": 48,
+    "vz_th": 5.0,
+    "vol_mult": 1.3,
+    "body_min": 0.6,
+    "sl_atr": 1.6,
+    "tp1_r": 5.0,
+    "tp2_r": 10.0,
+    "max_hold_bars": 36,
+    "trail_lock_r": 1.5,
+    "batch_id": "BATCH_2_S11_S20",
+    "ttl_seconds": 1800,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 17,
+    "setup_id": "S17_VOL_OBV_IMP_48_50_T510_H48",
+    "family": "VOL_OBV_IMP",
+    "L": 48,
+    "vz_th": 5.0,
+    "vol_mult": 1.3,
+    "body_min": 0.6,
+    "sl_atr": 1.6,
+    "tp1_r": 5.0,
+    "tp2_r": 10.0,
+    "max_hold_bars": 48,
+    "trail_lock_r": 2.0,
+    "batch_id": "BATCH_2_S11_S20",
+    "ttl_seconds": 1800,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 18,
+    "setup_id": "S18_VOL_OBV_IMP_48_50_T58_H36",
+    "family": "VOL_OBV_IMP",
+    "L": 48,
+    "vz_th": 5.0,
+    "vol_mult": 1.3,
+    "body_min": 0.6,
+    "sl_atr": 1.35,
+    "tp1_r": 5.0,
+    "tp2_r": 8.0,
+    "max_hold_bars": 36,
+    "trail_lock_r": 2.0,
+    "batch_id": "BATCH_2_S11_S20",
+    "ttl_seconds": 1800,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 19,
+    "setup_id": "S19_VOL_OBV_IMP_48_50_T510_H36",
+    "family": "VOL_OBV_IMP",
+    "L": 48,
+    "vz_th": 5.0,
+    "vol_mult": 1.3,
+    "body_min": 0.6,
+    "sl_atr": 1.6,
+    "tp1_r": 5.0,
+    "tp2_r": 10.0,
+    "max_hold_bars": 36,
+    "trail_lock_r": 1.25,
+    "batch_id": "BATCH_2_S11_S20",
+    "ttl_seconds": 1800,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 20,
+    "setup_id": "S20_VOL_OBV_IMP_48_50_T510_H48",
+    "family": "VOL_OBV_IMP",
+    "L": 48,
+    "vz_th": 5.0,
+    "vol_mult": 1.3,
+    "body_min": 0.6,
+    "sl_atr": 1.6,
+    "tp1_r": 5.0,
+    "tp2_r": 10.0,
+    "max_hold_bars": 48,
+    "trail_lock_r": 1.5,
+    "batch_id": "BATCH_2_S11_S20",
+    "ttl_seconds": 1800,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 21,
+    "setup_id": "S21_WILLR21_HOOK",
+    "family": "WILLR_HOOK",
+    "L": 21,
+    "vol_mult": 1.5,
+    "min_atr_pct": 0.005,
+    "min_atr_r": 0.90,
+    "sl_atr": 0.30,
+    "stop_bars": 1,
+    "tp1_r": 3.0,
+    "tp2_r": 3.5,
+    "max_hold_bars": 48,
+    "batch_id": "BATCH_3_S21_S30",
+    "ttl_seconds": 2700,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 22,
+    "setup_id": "S22_VOL_CLIMAX_32",
+    "family": "VOL_CLIMAX_WICK",
+    "L": 36,
+    "vol_mult": 3.2,
+    "wick_mult": 1.2,
+    "range_mult": 1.8,
+    "min_atr_pct": 0.005,
+    "min_atr_r": 0.90,
+    "sl_atr": 0.30,
+    "stop_bars": 1,
+    "tp1_r": 3.0,
+    "tp2_r": 3.5,
+    "max_hold_bars": 48,
+    "batch_id": "BATCH_3_S21_S30",
+    "ttl_seconds": 2700,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 23,
+    "setup_id": "S23_LIQ_SWEEP_72",
+    "family": "LIQ_SWEEP_CC",
+    "L": 72,
+    "vol_mult": 1.8,
+    "wick_mult": 1.6,
+    "min_atr_r": 0.90,
+    "sl_atr": 0.30,
+    "stop_bars": 1,
+    "tp1_r": 3.0,
+    "tp2_r": 3.5,
+    "max_hold_bars": 48,
+    "batch_id": "BATCH_3_S21_S30",
+    "ttl_seconds": 2700,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 24,
+    "setup_id": "S24_RSI48_DIVERGENCE",
+    "family": "RSI_DIV",
+    "L": 48,
+    "vol_mult": 1.4,
+    "div_pts": 5.0,
+    "min_atr_pct": 0.005,
+    "min_atr_r": 0.90,
+    "sl_atr": 0.30,
+    "stop_bars": 1,
+    "tp1_r": 3.0,
+    "tp2_r": 3.5,
+    "max_hold_bars": 48,
+    "batch_id": "BATCH_3_S21_S30",
+    "ttl_seconds": 2700,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 25,
+    "setup_id": "S25_ADX38_HOOK",
+    "family": "ADX_HOOK",
+    "L": 36,
+    "vol_mult": 1.5,
+    "adx_th": 38.0,
+    "min_atr_pct": 0.005,
+    "min_atr_r": 0.90,
+    "sl_atr": 0.30,
+    "stop_bars": 1,
+    "tp1_r": 3.0,
+    "tp2_r": 3.5,
+    "max_hold_bars": 48,
+    "batch_id": "BATCH_3_S21_S30",
+    "ttl_seconds": 2700,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 26,
+    "setup_id": "S26_MFI48_DIV",
+    "family": "MFI_DIV",
+    "L": 48,
+    "vol_mult": 1.4,
+    "div_pts": 6.0,
+    "min_atr_pct": 0.005,
+    "min_atr_r": 0.90,
+    "sl_atr": 0.30,
+    "stop_bars": 1,
+    "tp1_r": 3.0,
+    "tp2_r": 3.5,
+    "max_hold_bars": 48,
+    "batch_id": "BATCH_3_S21_S30",
+    "ttl_seconds": 2700,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 27,
+    "setup_id": "S27_NY_OPEN_SWEEP",
+    "family": "SESSION_SWEEP",
+    "L": 16,
+    "vol_mult": 1.6,
+    "wick_mult": 1.3,
+    "min_atr_pct": 0.005,
+    "min_atr_r": 0.90,
+    "sl_atr": 0.30,
+    "stop_bars": 1,
+    "tp1_r": 3.0,
+    "tp2_r": 3.5,
+    "max_hold_bars": 48,
+    "batch_id": "BATCH_3_S21_S30",
+    "ttl_seconds": 2700,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 28,
+    "setup_id": "S28_LIQ_SWEEP_96",
+    "family": "LIQ_SWEEP_CC",
+    "L": 96,
+    "vol_mult": 1.8,
+    "wick_mult": 1.6,
+    "min_atr_r": 0.90,
+    "sl_atr": 0.30,
+    "stop_bars": 1,
+    "tp1_r": 3.0,
+    "tp2_r": 3.5,
+    "max_hold_bars": 48,
+    "batch_id": "BATCH_3_S21_S30",
+    "ttl_seconds": 2700,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 29,
+    "setup_id": "S29_PDAY_WICK2_FADE",
+    "family": "LIQ_SWEEP_CC",
+    "L": 24,
+    "vol_mult": 2.0,
+    "wick_mult": 2.0,
+    "min_atr_pct": 0.0055,
+    "min_atr_r": 0.90,
+    "sl_atr": 0.30,
+    "stop_bars": 1,
+    "tp1_r": 3.0,
+    "tp2_r": 3.5,
+    "max_hold_bars": 48,
+    "batch_id": "BATCH_3_S21_S30",
+    "ttl_seconds": 2700,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  },
+  {
+    "rank": 30,
+    "setup_id": "S30_MACD_DIVERGENCE",
+    "family": "MACD_DIV",
+    "L": 36,
+    "vol_mult": 1.4,
+    "min_atr_pct": 0.005,
+    "min_atr_r": 0.90,
+    "sl_atr": 0.30,
+    "stop_bars": 1,
+    "tp1_r": 3.0,
+    "tp2_r": 3.5,
+    "max_hold_bars": 48,
+    "batch_id": "BATCH_3_S21_S30",
+    "ttl_seconds": 2700,
+    "scan_interval_seconds": 60,
+    "expiry_policy": "SL_OR_ENTRY_OR_TIMEOUT"
+  }
+]
+COOLDOWN_HOURS = 12
+ENTRY_WINDOW_MINS = 60
+ROUND_TRIP_COST_FRAC = 0.0021
+def _fmt_ist(dt):
+    return dt.astimezone(IST).strftime("%d %b %Y, %I:%M %p IST")
+def _get_json(u):
+    op = urllib.request.build_opener()
+    op.process_response.clear()
+    r = op.open(u, timeout=12)
+    return r.status, json.loads(r.read().decode())
+def _atr(df, n=14):
+    pc = df["close"].shift(1)
+    tr = pd.concat([df["high"]-df["low"], (df["high"]-pc).abs(), (df["low"]-pc).abs()], axis=1).max(axis=1)
+    return tr.ewm(alpha=1.0/n, adjust=False).mean()
+def _eval_setup(df, cfg):
+    L = cfg["L"]
+    atr14 = _atr(df, 14)
+    vol_ok = (atr14 / atr14.rolling(max(L, 20)).mean()) >= (cfg["vol_mult"] * 0.65)
+    fam = cfg["family"]
+    if fam == "IND_RSI_ADX":
+        d = df["close"].diff()
+        g = d.clip(lower=0.0).ewm(alpha=1.0/L, adjust=False).mean()
+        l = (-d.clip(upper=0.0)).ewm(alpha=1.0/L, adjust=False).mean()
+        rsi = 100.0 - (100.0 / (1.0 + g / l.replace(0.0, np.nan)))
+        up, dn = df["high"].diff(), -df["low"].diff()
+        pdm = pd.Series(np.where((up > dn) & (up > 0.0), up, 0.0), index=df.index)
+        mdm = pd.Series(np.where((dn > up) & (dn > 0.0), dn, 0.0), index=df.index)
+        al = _atr(df, L).replace(0.0, np.nan)
+        pdi = 100.0 * pdm.ewm(alpha=1.0/L, adjust=False).mean() / al
+        mdi = 100.0 * mdm.ewm(alpha=1.0/L, adjust=False).mean() / al
+        dx = 100.0 * (pdi - mdi).abs() / (pdi + mdi).replace(0.0, np.nan)
+        adx = dx.ewm(alpha=1.0/L, adjust=False).mean()
+        adx_z = (adx - adx.rolling(50).mean()) / adx.rolling(50).std().replace(0.0, np.nan)
+        lc = (rsi > 60.0) & (adx_z >= cfg["thresh"]) & vol_ok
+        sc = (rsi < 40.0) & (adx_z >= cfg["thresh"]) & vol_ok
+    elif fam == "BRK_2WAY":
+        lc = (df["close"] > df["high"].rolling(L).max().shift(1)) & vol_ok
+        sc = (df["close"] < df["low"].rolling(L).min().shift(1)) & vol_ok
+    elif fam == "SMC_FVG_DISP":
+        br = (df["high"] - df["low"]).replace(0.0, np.nan)
+        disp = ((df["close"] - df["open"]).abs() / br).shift(1) >= 0.65
+        lc = (((df["low"] - df["high"].shift(2)) / atr14) >= cfg["thresh"]) & disp & vol_ok
+        sc = (((df["low"].shift(2) - df["high"]) / atr14) >= cfg["thresh"]) & disp & vol_ok
+    elif fam == "IND_SQZ_BRK":
+        sma, std = df["close"].rolling(20).mean(), df["close"].rolling(20).std()
+        sqz = ((sma + 2.0*std) < (sma + 1.5*atr14)) & ((sma - 2.0*std) > (sma - 1.5*atr14))
+        was_sqz = sqz.shift(1).rolling(6).sum() >= 6
+        mom = df["close"] - df["close"].rolling(L).mean()
+        lc = was_sqz & (~sqz) & (mom > 0.0) & vol_ok
+        sc = was_sqz & (~sqz) & (mom < 0.0) & vol_ok
+    elif fam == "SMC_BOS":
+        sh = df["high"].rolling(L).max().shift(1)
+        sl_b = df["low"].rolling(L).min().shift(1)
+        lc = (df["close"] > sh).rolling(4).max().fillna(0).astype(bool) & (df["low"] <= sh) & (df["close"] > sh) & vol_ok
+        sc = (df["close"] < sl_b).rolling(4).max().fillna(0).astype(bool) & (df["high"] >= sl_b) & (df["close"] < sl_b) & vol_ok
+    elif fam in ("WILLR_HOOK", "VOL_CLIMAX_WICK", "LIQ_SWEEP_CC", "RSI_DIV", "ADX_HOOK", "MFI_DIV", "SESSION_SWEEP", "MACD_DIV"):
+        v_col = "volume" if "volume" in df.columns else ("vol" if "vol" in df.columns else "v")
+        o = pd.to_numeric(df["open"], errors="coerce").astype("float64")
+        h = pd.to_numeric(df["high"], errors="coerce").astype("float64")
+        l = pd.to_numeric(df["low"], errors="coerce").astype("float64")
+        c = pd.to_numeric(df["close"], errors="coerce").astype("float64")
+        v = pd.to_numeric(df[v_col], errors="coerce").astype("float64")
+        vsma = v.rolling(20).mean()
+        reg = (atr14 / c) >= cfg.get("min_atr_pct", 0.0)
+        if fam == "WILLR_HOOK":
+            hh, ll = h.rolling(L).max(), l.rolling(L).min()
+            willr = -100.0 * (hh - c) / (hh - ll).replace(0.0, np.nan)
+            sc = reg & (willr.shift(1) > -10.0) & (willr < -25.0) & (h.rolling(2).max() >= h.shift(2).rolling(24).max()) & (c < o) & (v > cfg["vol_mult"] * vsma)
+            lc = reg & (willr.shift(1) < -90.0) & (willr > -75.0) & (l.rolling(2).min() <= l.shift(2).rolling(24).min()) & (c > o) & (v > cfg["vol_mult"] * vsma)
+            sl_cand = np.where(lc, l.rolling(2).min() - cfg["sl_atr"] * atr14, h.rolling(2).max() + cfg["sl_atr"] * atr14)
+        elif fam == "ADX_HOOK":
+            up_m, dn_m = h.diff(), -l.diff()
+            pdm = pd.Series(np.where((up_m > dn_m) & (up_m > 0.0), up_m, 0.0), index=df.index)
+            ndm = pd.Series(np.where((dn_m > up_m) & (dn_m > 0.0), dn_m, 0.0), index=df.index)
+            pdi = 100.0 * pdm.ewm(alpha=1.0/14.0, adjust=False).mean() / atr14.replace(0.0, np.nan)
+            ndi = 100.0 * ndm.ewm(alpha=1.0/14.0, adjust=False).mean() / atr14.replace(0.0, np.nan)
+            adx14 = (100.0 * (pdi - ndi).abs() / (pdi + ndi).replace(0.0, np.nan)).ewm(alpha=1.0/14.0, adjust=False).mean()
+            sc = reg & (adx14.shift(1) > cfg.get("adx_th", 38.0)) & (adx14 < adx14.shift(1)) & (h >= h.shift(1).rolling(L).max()) & (c < o) & (v > cfg["vol_mult"] * vsma)
+            lc = reg & (adx14.shift(1) > cfg.get("adx_th", 38.0)) & (adx14 < adx14.shift(1)) & (l <= l.shift(1).rolling(L).min()) & (c > o) & (v > cfg["vol_mult"] * vsma)
+            sl_cand = np.where(lc, l.rolling(2).min() - cfg["sl_atr"] * atr14, h.rolling(2).max() + cfg["sl_atr"] * atr14)
+        elif fam == "VOL_CLIMAX_WICK":
+            rng, body = (h - l).clip(lower=1e-9), (c - o).abs().clip(lower=1e-9)
+            u_wick, l_wick = h - np.maximum(o, c), np.minimum(o, c) - l
+            prev_hi, prev_lo = h.shift(1).rolling(L).max(), l.shift(1).rolling(L).min()
+            sc = reg & (v > cfg["vol_mult"] * vsma) & (rng > cfg.get("range_mult", 1.8) * atr14) & (u_wick >= cfg["wick_mult"] * body) & (c < o) & (h > prev_hi)
+            lc = reg & (v > cfg["vol_mult"] * vsma) & (rng > cfg.get("range_mult", 1.8) * atr14) & (l_wick >= cfg["wick_mult"] * body) & (c > o) & (l < prev_lo)
+            sl_cand = np.where(lc, l - cfg["sl_atr"] * atr14, h + cfg["sl_atr"] * atr14)
+        elif fam == "SESSION_SWEEP":
+            body = (c - o).abs().clip(lower=1e-9)
+            u_wick, l_wick = h - np.maximum(o, c), np.minimum(o, c) - l
+            prev_hi, prev_lo = h.shift(1).rolling(L).max(), l.shift(1).rolling(L).min()
+            in_sess = pd.Series(df.index.hour, index=df.index).isin([0, 1, 13, 14])
+            sc = reg & in_sess & (h > prev_hi) & (c < prev_hi) & (c < o) & (u_wick >= cfg["wick_mult"] * body) & (v > cfg["vol_mult"] * vsma)
+            lc = reg & in_sess & (l < prev_lo) & (c > prev_lo) & (c > o) & (l_wick >= cfg["wick_mult"] * body) & (v > cfg["vol_mult"] * vsma)
+            sl_cand = np.where(lc, l - cfg["sl_atr"] * atr14, h + cfg["sl_atr"] * atr14)
+        elif fam == "RSI_DIV":
+            d = c.diff()
+            g = d.clip(lower=0.0).ewm(alpha=1.0/14.0, adjust=False).mean()
+            ls = (-d.clip(upper=0.0)).ewm(alpha=1.0/14.0, adjust=False).mean()
+            rsi14 = 100.0 - (100.0 / (1.0 + g / ls.replace(0.0, np.nan)))
+            sc = reg & (h > h.shift(1).rolling(L).max()) & (rsi14 < rsi14.shift(1).rolling(L).max() - cfg.get("div_pts", 5.0)) & (rsi14 > 58.0) & (c < o) & (v > cfg["vol_mult"] * vsma)
+            lc = reg & (l < l.shift(1).rolling(L).min()) & (rsi14 > rsi14.shift(1).rolling(L).min() + cfg.get("div_pts", 5.0)) & (rsi14 < 42.0) & (c > o) & (v > cfg["vol_mult"] * vsma)
+            sl_cand = np.where(lc, l - cfg["sl_atr"] * atr14, h + cfg["sl_atr"] * atr14)
+        elif fam == "MFI_DIV":
+            tp = (h + l + c) / 3.0
+            rmf = tp * v
+            pmf = pd.Series(np.where(tp > tp.shift(1), rmf, 0.0), index=df.index).rolling(14).sum()
+            nmf = pd.Series(np.where(tp < tp.shift(1), rmf, 0.0), index=df.index).rolling(14).sum().replace(0.0, np.nan)
+            mfi = 100.0 - (100.0 / (1.0 + pmf / nmf))
+            sc = reg & (h > h.shift(1).rolling(L).max()) & (mfi < mfi.shift(1).rolling(L).max() - cfg.get("div_pts", 6.0)) & (mfi > 62.0) & (c < o) & (v > cfg["vol_mult"] * vsma)
+            lc = reg & (l < l.shift(1).rolling(L).min()) & (mfi > mfi.shift(1).rolling(L).min() + cfg.get("div_pts", 6.0)) & (mfi < 38.0) & (c > o) & (v > cfg["vol_mult"] * vsma)
+            sl_cand = np.where(lc, l - cfg["sl_atr"] * atr14, h + cfg["sl_atr"] * atr14)
+        elif fam == "MACD_DIV":
+            macd = c.ewm(span=12, adjust=False).mean() - c.ewm(span=26, adjust=False).mean()
+            hist = macd - macd.ewm(span=9, adjust=False).mean()
+            sc = reg & (h > h.shift(1).rolling(L).max()) & (hist < hist.shift(1).rolling(L).max()) & (hist < hist.shift(1)) & (c < o) & (v > cfg["vol_mult"] * vsma)
+            lc = reg & (l < l.shift(1).rolling(L).min()) & (hist > hist.shift(1).rolling(L).min()) & (hist > hist.shift(1)) & (c > o) & (v > cfg["vol_mult"] * vsma)
+            sl_cand = np.where(lc, l - cfg["sl_atr"] * atr14, h + cfg["sl_atr"] * atr14)
+        else:
+            body = (c - o).abs().clip(lower=1e-9)
+            u_wick, l_wick = h - np.maximum(o, c), np.minimum(o, c) - l
+            prev_hi, prev_lo = h.shift(1).rolling(L).max(), l.shift(1).rolling(L).min()
+            sc = reg & (h > prev_hi) & (c < prev_hi) & (c < o) & (u_wick >= cfg["wick_mult"] * body) & (v > cfg["vol_mult"] * vsma)
+            lc = reg & (l < prev_lo) & (c > prev_lo) & (c > o) & (l_wick >= cfg["wick_mult"] * body) & (v > cfg["vol_mult"] * vsma)
+            sl_cand = np.where(lc, l - cfg["sl_atr"] * atr14, h + cfg["sl_atr"] * atr14)
+        fee_ok = (np.abs(c - sl_cand) >= cfg.get("min_atr_r", 0.90) * atr14)
+        lc = lc & fee_ok
+        sc = sc & fee_ok
+    else:
+        return None
+    sig = pd.Series(np.where(lc, 1, np.where(sc, -1, 0)), index=df.index).shift(1).fillna(0).astype(int)
+    s_now = int(sig.iloc[-1])
+    atr_now = float(atr14.shift(1).iloc[-1])
+    if s_now == 0 or np.isnan(atr_now) or atr_now <= 0:
+        return None
+    sym = df.attrs["symbol"]
+    base = sym[:-4] if sym.endswith("USDT") else sym
+    entry = float(df["open"].iloc[-1])
+    if fam in ("WILLR_HOOK", "VOL_CLIMAX_WICK", "LIQ_SWEEP_CC", "RSI_DIV", "ADX_HOOK", "MFI_DIV", "SESSION_SWEEP", "MACD_DIV"):
+        if fam in ("WILLR_HOOK", "ADX_HOOK"):
+            ref_px = float(df["low"].shift(1).rolling(2).min().iloc[-1]) if s_now == 1 else float(df["high"].shift(1).rolling(2).max().iloc[-1])
+        else:
+            ref_px = float(df["low"].shift(1).iloc[-1]) if s_now == 1 else float(df["high"].shift(1).iloc[-1])
+        sig_sl = ref_px - cfg["sl_atr"] * atr_now if s_now == 1 else ref_px + cfg["sl_atr"] * atr_now
+        rdist = abs(entry - sig_sl)
+        if rdist <= 0 or (s_now == 1 and sig_sl >= entry) or (s_now == -1 and sig_sl <= entry):
+            return None
+    else:
+        rdist = cfg["sl_atr"] * atr_now
+    bar_ts = df.index[-1]
+    sid = cfg["setup_id"]
+    ts_sec = int(bar_ts.timestamp())
+    ttl_sec = int(cfg["ttl_seconds"])
+    exp_dt = (bar_ts + pd.Timedelta(seconds=ttl_sec)).to_pydatetime()
+    return {"signal_id": f"{sid}_{sym}_{ts_sec}", "rank": cfg["rank"], "batch_id": cfg.get("batch_id", "BATCH_1_S01_S10"), "setup_id": sid, "symbol": sym, "base": base, "quote": "USDT", "side": "LONG" if s_now == 1 else "SHORT", "entry": round(entry, 6), "sl": round(entry - s_now * rdist, 6), "active_sl": round(entry - s_now * rdist, 6), "tp1": round(entry + s_now * cfg["tp1_r"] * rdist, 6), "tp2": round(entry + s_now * cfg["tp2_r"] * rdist, 6), "tp1_r": cfg["tp1_r"], "tp2_r": cfg["tp2_r"], "tp1_hit": False, "max_hold_bars": cfg["max_hold_bars"], "stop_bars": cfg["stop_bars"], "ttl_seconds": ttl_sec, "expires_at": exp_dt, "global_status": "OPEN", "actual_outcome_r": 0.0, "created_at": bar_ts.to_pydatetime(), "signal_time_ist": _fmt_ist(bar_ts.to_pydatetime()), "bar_open_ms": ts_sec * 1000}
+def _eval_open(sig_doc, df, fmap, has_confirmed_users, now_utc):
+    entry, orig_sl, tp1, tp2 = float(sig_doc["entry"]), float(sig_doc["sl"]), float(sig_doc["tp1"]), float(sig_doc["tp2"])
+    tp1_r, tp2_r = float(sig_doc.get("tp1_r", 3.0)), float(sig_doc.get("tp2_r", 3.5))
+    max_hold = int(sig_doc.get("max_hold_bars", 48))
+    pos = 1 if sig_doc["side"] == "LONG" else -1
+    rdist = abs(entry - orig_sl)
+    if rdist <= 0:
+        return None
+    cat = sig_doc.get("created_at")
+    entry_ts = pd.Timestamp(cat, tz="UTC") if isinstance(cat, str) else (pd.Timestamp(cat).tz_convert("UTC") if getattr(cat, "tzinfo", None) else pd.Timestamp(cat, tz="UTC"))
+    # Check intrabar + closed bars from entry_ts through current bar (df.index[-1])
+    all_bars = df[df.index >= entry_ts]
+    closed_bars = df[(df.index >= entry_ts) & (df.index < df.index[-1])]
+    tp1_done, active_sl, acc_r = False, orig_sl, 0.0
+    fee_r = ROUND_TRIP_COST_FRAC * (entry / rdist)
+    status, close_px, disc_reason = "OPEN", None, None
+    # 1. Check closed bars first
+    for idx, row in closed_bars.iterrows():
+        fr = fmap.get(int(idx.timestamp() * 1000), 0.0)
+        if fr != 0.0:
+            acc_r -= pos * fr * (float(row["close"]) / rdist)
+        rem_w = 0.5 if tp1_done else 1.0
+        hi, lo, cl = float(row["high"]), float(row["low"]), float(row["close"])
+        if pos == 1:
+            if lo <= active_sl:
+                acc_r += (-rem_w if not tp1_done else 0.0) - fee_r; status = "TP1_HIT" if tp1_done else "SL_HIT"; close_px = active_sl; break
+            if not tp1_done and hi >= tp1:
+                acc_r += 0.5 * tp1_r; tp1_done = True; active_sl = entry
+            if tp1_done and hi >= tp2:
+                acc_r += 0.5 * tp2_r - fee_r; status = "TP2_HIT"; close_px = tp2; break
+        else:
+            if hi >= active_sl:
+                acc_r += (-rem_w if not tp1_done else 0.0) - fee_r; status = "TP1_HIT" if tp1_done else "SL_HIT"; close_px = active_sl; break
+            if not tp1_done and lo <= tp1:
+                acc_r += 0.5 * tp1_r; tp1_done = True; active_sl = entry
+            if tp1_done and lo <= tp2:
+                acc_r += 0.5 * tp2_r - fee_r; status = "TP2_HIT"; close_px = tp2; break
+        if int((idx - entry_ts).total_seconds() // 3600) + 1 >= max_hold:
+            pnl_r = ((cl - entry) / rdist) if pos == 1 else ((entry - cl) / rdist)
+            acc_r += rem_w * pnl_r - fee_r; status = "EXPIRED"; close_px = cl; break
+    # 2. Intrabar SL check on current open bar for fast 15-min discontinuation/stop detection
+    if status == "OPEN" and not all_bars.empty:
+        cur = all_bars.iloc[-1]
+        c_hi, c_lo = float(cur["high"]), float(cur["low"])
+        if (pos == 1 and c_lo <= active_sl) or (pos == -1 and c_hi >= active_sl):
+            acc_r += (-1.0 if not tp1_done else 0.0) - fee_r; status = "TP1_HIT" if tp1_done else "SL_HIT"; close_px = active_sl
+    # 3. Preserve full 48-bar shadow outcome alongside user entry window discontinuation
+    shadow_status = status
+    shadow_r = round(acc_r, 4)
+    shadow_final = shadow_status in ("SL_HIT", "TP1_HIT", "TP2_HIT", "EXPIRED")
+    age_secs = (now_utc - entry_ts.to_pydatetime()).total_seconds()
+    entry_ttl_secs = int(sig_doc.get("ttl_seconds") or (ENTRY_WINDOW_MINS * 60))
+    if not has_confirmed_users:
+        if status in ("SL_HIT", "TP1_HIT", "TP2_HIT", "EXPIRED"):
+            disc_reason = f"{status}_BEFORE_ACTION"; status = "DISCONTINUED"
+        elif age_secs >= entry_ttl_secs:
+            disc_reason = "ENTRY_WINDOW_CLOSED"; status = "DISCONTINUED"; close_px = float(all_bars.iloc[-1]["close"]) if not all_bars.empty else entry
+    return {"global_status": status, "tp1_hit": tp1_done, "active_sl": round(active_sl, 6), "actual_outcome_r": round(acc_r, 4), "close_price": close_px, "discontinued_reason": disc_reason, "shadow_status": shadow_status, "shadow_outcome_r": shadow_r, "shadow_final": shadow_final}
+@app.function(region="ap", image=modal.Image.debian_slim().pip_install("pandas", "numpy", "firebase-admin"), secrets=[modal.Secret.from_name("rupaiyya-firebase")], timeout=240, schedule=modal.Cron("2,17,32,47 * * * *"))
+def run_live_cycle():
+    import firebase_admin
+    from firebase_admin import credentials, firestore, messaging
+    if not firebase_admin._apps:
+        firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["SERVICE_ACCOUNT_JSON"])))
+    db = firestore.client()
+    now_utc = datetime.now(timezone.utc)
+    now_ist_str = _fmt_ist(now_utc)
+    open_map = {d.id: dict(d.to_dict(), signal_id=d.id) for d in db.collection("signals").where("global_status", "==", "OPEN").stream()}
+    for d in db.collection("signals").where("shadow_final", "==", False).stream():
+        open_map.setdefault(d.id, dict(d.to_dict(), signal_id=d.id))
+    open_signals = list(open_map.values())
+    confirmed_sig_ids = {sid for u in db.collection("users").stream() for sid in ((u.to_dict() or {}).get("active_signal_ids") or [])}
+    try:
+        confirmed_sig_ids |= {us.to_dict().get("signal_id") for us in db.collection_group("user_signals").where("action", "==", "CONFIRMED").stream()}
+    except Exception:
+        pass
+        try:
+            confirmed_sig_ids |= {us.to_dict().get("signal_id") for us in db.collection_group("user_signals").where("action", "==", "CONFIRMED").stream()}
+        except Exception:
+            pass
+    recent_syms = {}
+    cutoff_12h = now_utc - timedelta(hours=COOLDOWN_HOURS)
+    for d in db.collection("signals").order_by("created_at", direction=firestore.Query.DESCENDING).limit(100).stream():
+        it = d.to_dict(); sym = it.get("symbol"); cat = it.get("created_at")
+        if sym and cat:
+            ts = pd.Timestamp(cat).tz_convert("UTC") if getattr(cat, "tzinfo", None) else pd.Timestamp(cat, tz="UTC")
+            if ts >= cutoff_12h and sym not in recent_syms:
+                recent_syms[sym] = ts
+    st, ex = _get_json(f"{FAPI_BASE}/fapi/v1/exchangeInfo")
+    if st != 200:
+        return {"error": f"exchangeInfo HTTP {st}"}
+    smap = {x["symbol"]: x["status"] for x in ex.get("symbols", []) if x.get("contractType") == "PERPETUAL"}
+    active_syms = [s for s in UNIVERSE_51 if smap.get(s) == "TRADING"]
+    market_dfs, errors = {}, {}
+    for sym in active_syms:
+        kst, krows = _get_json(f"{FAPI_BASE}/fapi/v1/klines?symbol={sym}&interval=1h&limit=220")
+        if kst != 200 or not isinstance(krows, list) or len(krows) < 200:
+            errors[sym] = f"HTTP {kst}"; continue
+        df = pd.DataFrame(krows, columns=["ot","open","high","low","close","vol","ct","qv","tr","tbb","tbq","ig"])
+        df["ts"] = pd.to_datetime(df["ot"], unit="ms", utc=True)
+        for c in ("open", "high", "low", "close"):
+            df[c] = df[c].astype(float)
+        df = df.sort_values("ts").drop_duplicates("ts").set_index("ts")
+        if (df.index.to_series().diff().dropna() != pd.Timedelta(hours=1)).any():
+            errors[sym] = "Non-contiguous 1h bars"; continue
+        df.attrs["symbol"] = sym; market_dfs[sym] = df
+    lc_updates = []
+    for sig in open_signals:
+        sym = sig.get("symbol")
+        if sym not in market_dfs:
+            continue
+        fst, frows = _get_json(f"{FAPI_BASE}/fapi/v1/fundingRate?symbol={sym}&limit=100")
+        fmap = {int(x["fundingTime"]): float(x["fundingRate"]) for x in frows} if fst == 200 and isinstance(frows, list) else {}
+        has_conf = sig["signal_id"] in confirmed_sig_ids
+        res = _eval_open(sig, market_dfs[sym], fmap, has_conf, now_utc)
+        if not res:
+            continue
+        up = {"global_status": res["global_status"], "tp1_hit": res["tp1_hit"], "active_sl": res["active_sl"], "actual_outcome_r": res["actual_outcome_r"], "shadow_status": res["shadow_status"], "shadow_outcome_r": res["shadow_outcome_r"], "shadow_final": res["shadow_final"], "updated_at": firestore.SERVER_TIMESTAMP, "updated_at_ist": now_ist_str}
+        if res["global_status"] != "OPEN":
+            up["closed_at"] = firestore.SERVER_TIMESTAMP
+            up["closed_at_ist"] = now_ist_str
+            if res["close_price"] is not None:
+                up["close_price"] = res["close_price"]
+        if res["global_status"] == "DISCONTINUED":
+            up["discontinued_at"] = firestore.SERVER_TIMESTAMP
+            up["discontinued_at_ist"] = now_ist_str
+            up["discontinued_reason"] = res["discontinued_reason"]
+        db.collection("signals").document(sig["signal_id"]).set(up, merge=True)
+        lc_updates.append({"signal_id": sig["signal_id"], "ist": now_ist_str, **res})
+        if res["global_status"] not in ("OPEN", "DISCONTINUED"):
+            sid_closed = sig["signal_id"]
+            for udoc in db.collection("users").where("active_signal_ids", "array_contains", sid_closed).stream():
+                tref = udoc.reference.collection("user_trades").document(sid_closed)
+                tref.set({"status": res["global_status"], "realized_r": res["actual_outcome_r"], "exit_price": res.get("close_price"), "close_reason": res["global_status"], "closed_at": firestore.SERVER_TIMESTAMP, "closed_at_ist": now_ist_str}, merge=True)
+                udoc.reference.set({"active_signal_ids": firestore.ArrayRemove([sid_closed]), "active_trade_count": firestore.Increment(-1), "updated_at": firestore.SERVER_TIMESTAMP}, merge=True)
+            try:
+                for us in db.collection_group("user_signals").where("signal_id", "==", sid_closed).where("status", "==", "ACTIVE").stream():
+                    uref = us.reference.parent.parent
+                    us.reference.set({"status": res["global_status"], "outcome_r": res["actual_outcome_r"], "closed_at": firestore.SERVER_TIMESTAMP, "closed_at_ist": now_ist_str}, merge=True)
+                    if uref:
+                        uref.set({"active_count": firestore.Increment(-1)}, merge=True)
+            except Exception:
+                pass
+    open_syms = {s.get("symbol") for s in open_signals}
+    published, skipped_cd, candidates = [], [], []
+    for sym, df in market_dfs.items():
+        if sym in open_syms or sym in recent_syms:
+            skipped_cd.append(sym); continue
+        hits = [h for cfg in SETUPS if (h := _eval_setup(df, cfg))]
+        if not hits:
+            continue
+        hits.sort(key=lambda x: x["rank"])
+        candidates.append(hits[0])
+    candidates.sort(key=lambda x: (x["rank"], x["symbol"]))
+    side_counts = {"LONG": 0, "SHORT": 0}
+    for best in candidates:
+        sd = best["side"]
+        if side_counts.get(sd, 0) >= 2:
+            continue
+        dref = db.collection("signals").document(best["signal_id"])
+        if not dref.get().exists:
+            best["shadow_status"] = "OPEN"
+            best["shadow_outcome_r"] = 0.0
+            best["shadow_final"] = False
+            dref.set(best)
+            published.append({k: v for k, v in best.items() if k != "created_at"})
+            side_counts[sd] = side_counts.get(sd, 0) + 1
+    fcm_sent = 0
+    if published:
+        tokens = []
+        for u in db.collection("users").where("push_enabled", "==", True).stream():
+            ft = (u.to_dict() or {}).get("fcm_tokens") or []
+            tokens.extend([t for t in ft if isinstance(t, str) and t.strip()] if isinstance(ft, list) else ([ft.strip()] if isinstance(ft, str) and ft.strip() else []))
+        unique_tokens = list(dict.fromkeys(tokens))
+        if unique_tokens:
+            if len(published) == 1:
+                sig = published[0]
+                n_title = f"{sig['base']}/USDT {sig['side']} Signal"
+                n_body = f"Entry {sig['entry']} | SL {sig['sl']} | TP1 {sig['tp1']}"
+                n_data = {"signal_id": sig["signal_id"], "symbol": sig["symbol"], "side": sig["side"], "route": "signals"}
+            else:
+                bases = [s["base"] for s in published]
+                preview = ", ".join(bases[:3]) + (f" +{len(bases)-3} more" if len(bases) > 3 else "")
+                n_title = f"{len(published)} New Signals Ready"
+                n_body = f"{preview} • Tap to review setups"
+                n_data = {"count": str(len(published)), "route": "signals"}
+            for tok in unique_tokens:
+                try:
+                    messaging.send(messaging.Message(notification=messaging.Notification(title=n_title, body=n_body), data=n_data, token=tok))
+                    fcm_sent += 1
+                except Exception:
+                    pass
+    return {"mode": "LIVE_PROD_V2_15M_IST", "run_ist": now_ist_str, "active_symbols_checked": len(market_dfs), "errors": errors, "lifecycle_updates": lc_updates, "skipped_cooldown_or_open": skipped_cd, "published_count": len(published), "published": published, "fcm_sent_count": fcm_sent}
+FAST_SCAN_INTERVAL_SEC = 60  # sub-1H scan cadence for live countdown & SL-first invalidation
+def compute_signal_expiry(setup: dict, signal_ts: int) -> dict:
+    ttl_sec = int(setup.get('ttl_seconds', 1800))
+    scan_sec = int(setup.get('scan_interval_seconds', FAST_SCAN_INTERVAL_SEC))
+    return {
+        'signal_ts': int(signal_ts),
+        'expires_at': int(signal_ts) + ttl_sec,
+        'ttl_seconds': ttl_sec,
+        'scan_interval_seconds': scan_sec,
+        'expiry_policy': 'SL_OR_ENTRY_OR_TIMEOUT',
+        'status': 'PENDING',
+    }
+
+@app.function(region="ap", image=modal.Image.debian_slim().pip_install("firebase-admin", "numpy", "pandas"), secrets=[modal.Secret.from_name("rupaiyya-firebase")], timeout=120)
+def backfill_open_signals():
+    import firebase_admin
+    from firebase_admin import credentials, firestore
+    if not firebase_admin._apps:
+        firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["SERVICE_ACCOUNT_JSON"])))
+    db = firestore.client()
+    ttl_by_setup = {s["setup_id"]: int(s["ttl_seconds"]) for s in SETUPS}
+    updated = []
+    for d in db.collection("signals").where("global_status", "==", "OPEN").stream():
+        x = d.to_dict() or {}
+        if x.get("expires_at") is not None and x.get("ttl_seconds") is not None:
+            continue
+        cat = x.get("created_at")
+        if not cat:
+            continue
+        entry_ts = pd.Timestamp(cat, tz="UTC") if isinstance(cat, str) else (pd.Timestamp(cat).tz_convert("UTC") if getattr(cat, "tzinfo", None) else pd.Timestamp(cat, tz="UTC"))
+        ttl_sec = int(x.get("ttl_seconds") or ttl_by_setup.get(x.get("setup_id"), 2700 if int(x.get("rank", 1)) <= 10 else 1800))
+        exp_dt = (entry_ts + pd.Timedelta(seconds=ttl_sec)).to_pydatetime()
+        d.reference.set({"ttl_seconds": ttl_sec, "expires_at": exp_dt}, merge=True)
+        updated.append({"signal_id": d.id, "ttl_seconds": ttl_sec, "expires_at": exp_dt.isoformat()})
+    return {"backfilled_count": len(updated), "updated": updated}
+
+try:
+    from fastapi import Header, HTTPException
+except ImportError:
+    Header = lambda d=None: d
+    HTTPException = Exception
+
+@app.function(region="ap", image=modal.Image.debian_slim().pip_install("fastapi[standard]", "firebase-admin", "numpy", "pandas"), secrets=[modal.Secret.from_name("rupaiyya-firebase")])
+@modal.fastapi_endpoint(method="POST")
+def confirm_signal_trade(request: dict, authorization: str = Header(None)):
+    import firebase_admin
+    from firebase_admin import credentials, auth, firestore
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="MISSING_TOKEN")
+    if not firebase_admin._apps:
+        firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["SERVICE_ACCOUNT_JSON"])))
+    uid = auth.verify_id_token(authorization.split(" ", 1)[1])["uid"]
+    signal_id = (request or {}).get("signal_id")
+    if not signal_id:
+        raise HTTPException(status_code=400, detail="MISSING_SIGNAL_ID")
+    db = firestore.client()
+    user_ref = db.collection("users").document(uid)
+    sig_ref = db.collection("signals").document(signal_id)
+    trade_ref = user_ref.collection("user_trades").document(signal_id)
+    @firestore.transactional
+    def _tx(tx):
+        u_snap, s_snap, t_snap = user_ref.get(transaction=tx), sig_ref.get(transaction=tx), trade_ref.get(transaction=tx)
+        if not s_snap.exists:
+            raise HTTPException(status_code=404, detail="SIGNAL_NOT_FOUND")
+        s = s_snap.to_dict() or {}
+        now = datetime.now(timezone.utc)
+        exp = s.get("expires_at")
+        if isinstance(exp, str):
+            exp = datetime.fromisoformat(exp.replace("Z", "+00:00"))
+        elif exp is not None and getattr(exp, "tzinfo", None) is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        if s.get("global_status") != "OPEN" or (exp and exp <= now):
+            raise HTTPException(status_code=409, detail="SIGNAL_EXPIRED")
+        u = u_snap.to_dict() or {}
+        if t_snap.exists and (t_snap.to_dict() or {}).get("status") == "ACTIVE":
+            return {"ok": True, "signal_id": signal_id, "status": "ACTIVE", "active_trade_count": int(u.get("active_trade_count", 1)), "max_concurrent_trades": int(u.get("max_concurrent_trades", 3))}
+        max_t = min(5, max(1, int(u.get("max_concurrent_trades", 3))))
+        active_ids = list(dict.fromkeys(u.get("active_signal_ids") or []))
+        if len(active_ids) >= max_t:
+            raise HTTPException(status_code=409, detail="MAX_CONCURRENT_TRADES_REACHED")
+        new_c = len(active_ids) + 1
+        tx.set(trade_ref, {"signal_id": signal_id, "symbol": s.get("symbol"), "side": s.get("side"), "strategy_id": s.get("strategy_id"), "status": "ACTIVE", "slot_index": new_c, "entry_price": s.get("entry_price"), "stop_loss": s.get("stop_loss"), "tp1_price": s.get("tp1_price"), "tp2_price": s.get("tp2_price"), "risk_pct": float(u.get("risk_pct", 1.0)), "realized_r": None, "exit_price": None, "close_reason": None, "confirmed_at": firestore.SERVER_TIMESTAMP, "closed_at": None})
+        tx.set(user_ref, {"active_signal_ids": firestore.ArrayUnion([signal_id]), "active_trade_count": new_c, "updated_at": firestore.SERVER_TIMESTAMP}, merge=True)
+        return {"ok": True, "signal_id": signal_id, "status": "ACTIVE", "slot_index": new_c, "active_trade_count": new_c, "max_concurrent_trades": max_t}
+    return _tx(db.transaction())
