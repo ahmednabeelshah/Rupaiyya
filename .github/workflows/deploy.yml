@@ -1,10 +1,12 @@
 name: Deploy Scanner to Modal
+
 on:
   pull_request:
     branches: [main]
   push:
     branches: [main]
   workflow_dispatch:
+
 jobs:
   validate-and-deploy:
     runs-on: ubuntu-latest
@@ -14,7 +16,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install --upgrade pip modal
+      - run: pip install --upgrade pip modal numpy pandas requests firebase-admin
       - run: |
           python -m py_compile production_scanner_v1.py
           if [ -f "audit_setups.py" ]; then python -m py_compile audit_setups.py; fi
