@@ -20,7 +20,7 @@ jobs:
       - name: Install Modal and dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install modal pandas firebase-admin
+          pip install modal pandas firebase-admin requests
 
       - name: Run audit_setups.py on Modal
         env:
@@ -34,3 +34,28 @@ jobs:
             cat audit_output.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Send ranked table to Telegram
+        if: always()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python - <<'EOF'
+          import os, html, requests
+
+          raw = open("audit_output.txt").read()
+          lines = [
+              l for l in raw.splitlines()
+              if any(k in l for k in ("TOTAL_SIGNALS_DOCS", "NO_CLOSED_SIGNALS", "setup_id", "BATCH_", "S0", "S1", "S2", "S3", "M0", "M1"))
+          ]
+          body = "\n".join(lines).strip() or raw[-3500:]
+          msg = f"📊 <b>Rupaiyya Setup Attribution Audit</b>\n<pre>{html.escape(body[:3800])}</pre>"
+
+          r = requests.post(
+              f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN']}/sendMessage",
+              json={"chat_id": os.environ["TELEGRAM_CHAT_ID"], "text": msg, "parse_mode": "HTML"},
+              timeout=20,
+          )
+          r.raise_for_status()
+          EOF
