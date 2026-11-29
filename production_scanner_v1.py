@@ -968,7 +968,7 @@ def telegram_webhook(update: dict):
             rep = f"Setup Audit ({tot}): None" if not st else f"<b>Attribution</b> ({tot})\n<pre>" + html.escape("\n".join(["SETUP                  N   W%      R"] + lines)) + "</pre>"
         elif cmd == "/open":
             docs = [d.to_dict() for d in db.collection("signals").where("global_status", "==", "OPEN").stream()]
-            rep = "<b>Open:</b> 0" if not docs else f"<b>Open ({len(docs)}):</b>\n" + "\n".join([f"- <b>{d.get('symbol')}</b> {d.get('side','')} @ {d.get('entry_price')}" for d in docs[:20]])
+            rep = "<b>Open:</b> 0" if not docs else f"<b>Open ({len(docs)}):</b>\n" + "\n".join([f"- <b>{d.get('symbol')}</b> {d.get('side','')} @ {(d.get('entry_price') or d.get('entry') or d.get('price'))}" for d in docs[:20]])
         elif cmd == "/status":
             n = len(list(db.collection("signals").where("global_status", "==", "OPEN").stream()))
             rep = f"<b>Online</b> | Open signals: <b>{n}</b>"
