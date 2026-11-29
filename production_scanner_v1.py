@@ -1,3 +1,5 @@
+from fastapi import Request
+from fastapi import Header, HTTPException
 import json, os, urllib.request
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -1006,3 +1008,81 @@ def telegram_webhook(update: dict):
     except Exception as e:
         requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN'].strip()}/sendMessage", json={"chat_id": cid, "text": f"Webhook Err: {html.escape(str(e)[:200])}", "parse_mode": "HTML"}, timeout=15)
     return {"ok": True}
+
+
+
+
+
+@app.function(region="ap", image=modal.Image.debian_slim().pip_install("fastapi[standard]", "firebase-admin", "pandas", "requests"), secrets=[modal.Secret.from_name("rupaiyya-firebase"), modal.Secret.from_name("rupaiyya-telegram")], timeout=60, scaledown_window=300)
+@modal.fastapi_endpoint(method="POST")
+async def confirm_signal_trade(request: Request):
+    import os, json, firebase_admin
+    from datetime import datetime, timezone
+    from fastapi.responses import JSONResponse
+    from firebase_admin import auth, credentials, firestore
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    auth_hdr = request.headers.get("authorization") or ""
+    token = (auth_hdr.split(" ", 1)[1].strip() if auth_hdr.lower().startswith("bearer ") else "") or str(payload.get("id_token") or payload.get("token") or "").strip()
+    if not token:
+        return JSONResponse(status_code=401, content={"ok": False, "detail": "Missing Firebase ID token"})
+    if not firebase_admin._apps:
+        firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["SERVICE_ACCOUNT_JSON"])))
+    db = firestore.client()
+    try:
+        decoded = auth.verify_id_token(token)
+    except Exception as e:
+        return JSONResponse(status_code=401, content={"ok": False, "detail": f"Invalid auth token: {e}"})
+    uid = decoded["uid"]
+    req_id = str(payload.get("signal_id") or payload.get("doc_id") or payload.get("id") or "").strip()
+    if not req_id:
+        return JSONResponse(status_code=400, content={"ok": False, "detail": "signal_id is required"})
+    sig_ref = db.collection("signals").document(req_id)
+    sig_snap = sig_ref.get()
+    if not sig_snap.exists:
+        q = list(db.collection("signals").where("signal_id", "==", req_id).limit(1).stream())
+        if not q:
+            return JSONResponse(status_code=404, content={"ok": False, "detail": f"Signal {req_id} not found"})
+        sig_snap = q[0]
+        sig_ref = sig_snap.reference
+    sid = sig_snap.id
+    user_ref = db.collection("users").document(uid)
+    dec_ref = user_ref.collection("user_signals").document(sid)
+    tx = db.transaction()
+    @firestore.transactional
+    def _commit(transaction):
+        u_snap = user_ref.get(transaction=transaction)
+        d_snap = dec_ref.get(transaction=transaction)
+        s_snap = sig_ref.get(transaction=transaction)
+        if not s_snap.exists:
+            return 404, {"ok": False, "detail": "Signal not found"}
+        sd = s_snap.to_dict() or {}
+        if sd.get("global_status") != "OPEN":
+            return 409, {"ok": False, "detail": f"Signal already {sd.get('global_status')}"}
+        exp = sd.get("expires_at")
+        now_utc = datetime.now(timezone.utc)
+        if exp is not None:
+            exp_dt = datetime.fromtimestamp(exp, tz=timezone.utc) if isinstance(exp, (int, float)) else (exp if exp.tzinfo else exp.replace(tzinfo=timezone.utc))
+            if exp_dt <= now_utc:
+                return 410, {"ok": False, "detail": "Signal expired"}
+        if d_snap.exists:
+            return 409, {"ok": False, "detail": "Already acted on this signal"}
+        ud = u_snap.to_dict() or {}
+        active_ids = list(ud.get("active_signal_ids") or [])
+        if sid in active_ids:
+            return 409, {"ok": False, "detail": "Signal already active"}
+        max_slots = int(ud.get("max_concurrent_trades") or ud.get("max_slots") or 5)
+        cur_active = max(len(active_ids), int(ud.get("active_trade_count") or ud.get("active_count") or 0))
+        if cur_active >= max_slots:
+            return 409, {"ok": False, "detail": f"All {max_slots} trade slots in use"}
+        risk_pct = float(payload.get("user_risk_pct") or payload.get("risk_pct") or ud.get("risk_pct") or 1.0)
+        if not (0.1 <= risk_pct <= 5.0):
+            return 400, {"ok": False, "detail": "risk_pct out of bounds [0.1, 5.0]"}
+        entry_px = float(payload.get("user_entry_price") or payload.get("entry_price") or sd.get("entry") or 0.0)
+        transaction.set(dec_ref, {"signal_id": sid, "action": "CONFIRMED", "status": "ACTIVE", "action_at": firestore.SERVER_TIMESTAMP, "user_entry_price": entry_px, "user_risk_pct": risk_pct, "symbol": sd.get("symbol"), "base": sd.get("base"), "side": sd.get("side"), "entry": sd.get("entry"), "sl": sd.get("sl"), "tp1": sd.get("tp1"), "tp2": sd.get("tp2")})
+        transaction.set(user_ref, {"active_signal_ids": firestore.ArrayUnion([sid]), "active_trade_count": cur_active + 1, "active_count": cur_active + 1, "confirmed_count": firestore.Increment(1), "updated_at": firestore.SERVER_TIMESTAMP}, merge=True)
+        return 200, {"ok": True, "status": "CONFIRMED", "signal_id": sid, "active_trade_count": cur_active + 1, "max_concurrent_trades": max_slots}
+    code, body = _commit(tx)
+    return JSONResponse(status_code=code, content=body)
