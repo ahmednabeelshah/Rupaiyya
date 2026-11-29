@@ -937,50 +937,6 @@ except ImportError:
     Header = lambda d=None: d
     HTTPException = Exception
 
-@app.function(region="ap", image=modal.Image.debian_slim().pip_install("fastapi[standard]", "firebase-admin", "numpy", "pandas"), secrets=[modal.Secret.from_name("rupaiyya-firebase")])
-@modal.fastapi_endpoint(method="POST")
-def confirm_signal_trade(request: dict, authorization: str = Header(None)):
-    import firebase_admin
-    from firebase_admin import credentials, auth, firestore
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="MISSING_TOKEN")
-    if not firebase_admin._apps:
-        firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["SERVICE_ACCOUNT_JSON"])))
-    uid = auth.verify_id_token(authorization.split(" ", 1)[1])["uid"]
-    signal_id = (request or {}).get("signal_id")
-    if not signal_id:
-        raise HTTPException(status_code=400, detail="MISSING_SIGNAL_ID")
-    db = firestore.client()
-    user_ref = db.collection("users").document(uid)
-    sig_ref = db.collection("signals").document(signal_id)
-    trade_ref = user_ref.collection("user_trades").document(signal_id)
-    @firestore.transactional
-    def _tx(tx):
-        u_snap, s_snap, t_snap = user_ref.get(transaction=tx), sig_ref.get(transaction=tx), trade_ref.get(transaction=tx)
-        if not s_snap.exists:
-            raise HTTPException(status_code=404, detail="SIGNAL_NOT_FOUND")
-        s = s_snap.to_dict() or {}
-        now = datetime.now(timezone.utc)
-        exp = s.get("expires_at")
-        if isinstance(exp, str):
-            exp = datetime.fromisoformat(exp.replace("Z", "+00:00"))
-        elif exp is not None and getattr(exp, "tzinfo", None) is None:
-            exp = exp.replace(tzinfo=timezone.utc)
-        if s.get("global_status") != "OPEN" or (exp and exp <= now):
-            raise HTTPException(status_code=409, detail="SIGNAL_EXPIRED")
-        u = u_snap.to_dict() or {}
-        if t_snap.exists and (t_snap.to_dict() or {}).get("status") == "ACTIVE":
-            return {"ok": True, "signal_id": signal_id, "status": "ACTIVE", "active_trade_count": int(u.get("active_trade_count", 1)), "max_concurrent_trades": int(u.get("max_concurrent_trades", 3))}
-        max_t = min(5, max(1, int(u.get("max_concurrent_trades", 3))))
-        active_ids = list(dict.fromkeys(u.get("active_signal_ids") or []))
-        if len(active_ids) >= max_t:
-            raise HTTPException(status_code=409, detail="MAX_CONCURRENT_TRADES_REACHED")
-        new_c = len(active_ids) + 1
-        tx.set(trade_ref, {"signal_id": signal_id, "symbol": s.get("symbol"), "side": s.get("side"), "strategy_id": s.get("strategy_id"), "status": "ACTIVE", "slot_index": new_c, "entry_price": s.get("entry_price"), "stop_loss": s.get("stop_loss"), "tp1_price": s.get("tp1_price"), "tp2_price": s.get("tp2_price"), "risk_pct": float(u.get("risk_pct", 1.0)), "realized_r": None, "exit_price": None, "close_reason": None, "confirmed_at": firestore.SERVER_TIMESTAMP, "closed_at": None})
-        tx.set(user_ref, {"active_signal_ids": firestore.ArrayUnion([signal_id]), "active_trade_count": new_c, "updated_at": firestore.SERVER_TIMESTAMP}, merge=True)
-        return {"ok": True, "signal_id": signal_id, "status": "ACTIVE", "slot_index": new_c, "active_trade_count": new_c, "max_concurrent_trades": max_t}
-    return _tx(db.transaction())
-
 @app.function(region="ap", image=modal.Image.debian_slim().pip_install("fastapi[standard]", "firebase-admin", "pandas", "requests"), secrets=[modal.Secret.from_name("rupaiyya-firebase"), modal.Secret.from_name("rupaiyya-telegram")], timeout=60)
 @modal.fastapi_endpoint(method="POST")
 def telegram_webhook(update: dict):
@@ -988,39 +944,53 @@ def telegram_webhook(update: dict):
     from firebase_admin import credentials, firestore
     from collections import defaultdict
     msg = update.get("message") or update.get("edited_message") or {}
-    chat_id = str((msg.get("chat") or {}).get("id", ""))
-    allowed = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    text = (msg.get("text") or "").strip().split()[0].lower() if msg.get("text") else ""
-    if not chat_id or chat_id != allowed or not text.startswith("/"):
+    cid = str((msg.get("chat") or {}).get("id", ""))
+    parts = (msg.get("text") or "").strip().split()
+    cmd = parts[0].lower() if parts else ""
+    if not cid or cid != os.environ.get("TELEGRAM_CHAT_ID", "").strip() or not cmd.startswith("/"):
         return {"ok": True}
     if not firebase_admin._apps:
         firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["SERVICE_ACCOUNT_JSON"])))
     db = firestore.client()
-    if text == "/audit":
+    if cmd == "/audit":
         st = defaultdict(lambda: {"n": 0, "w": 0, "l": 0, "r": 0.0})
-        total = 0
+        tot = 0
         for doc in db.collection("signals").stream():
-            total += 1
-            d = doc.to_dict() or {}
-            if d.get("global_status", "") in ("OPEN", "DISCONTINUED"):
-                continue
+            tot += 1; d = doc.to_dict() or {}
+            if d.get("global_status", "") in ("OPEN", "DISCONTINUED"): continue
             sid = d.get("setup_id") or doc.id.split("_")[0]
             r = float(d.get("actual_outcome_r") if d.get("actual_outcome_r") is not None else (d.get("shadow_outcome_r") or 0.0))
-            st[sid]["n"] += 1; st[sid]["w"] += 1 if r > 0 else 0; st[sid]["l"] += 1 if r < 0 else 0; st[sid]["r"] += r
-        if not st:
-            reply = f"Setup Audit ({total} signals): No closed trades yet."
-        else:
-            rows = sorted(st.items(), key=lambda x: (x[1]["r"], -x[1]["l"]))
-            lines = [f"{k[:22]:<22} {v['n']:>2} {int(round((v['w']/v['n'])*100)):>3}% {v['r']:>+6.2f}" for k, v in rows]
-            reply = f"<b>Setup Attribution</b> ({total} docs)\n<pre>" + html.escape("\n".join(["SETUP                  N   W%      R"] + lines)) + "</pre>"
-    elif text == "/open":
+            st[sid]["n"] += 1; st[sid]["w"] += int(r > 0); st[sid]["l"] += int(r < 0); st[sid]["r"] += r
+        rows = sorted(st.items(), key=lambda x: (x[1]["r"], -x[1]["l"]))
+        lines = [f"{k[:22]:<22} {v['n']:>2} {int(round(v['w']/v['n']*100)):>3}% {v['r']:>+6.2f}" for k, v in rows]
+        rep = f"Setup Audit ({tot}): None" if not st else f"<b>Attribution</b> ({tot})\n<pre>" + html.escape("\n".join(["SETUP                  N   W%      R"] + lines)) + "</pre>"
+    elif cmd == "/open":
         docs = [d.to_dict() for d in db.collection("signals").where("global_status", "==", "OPEN").stream()]
-        reply = "<b>Open Signals:</b> 0 active trades." if not docs else f"<b>Open Signals ({len(docs)}):</b>\n" + "\n".join([f"- <b>{d.get('symbol')}</b> ({d.get('setup_id')}) {d.get('side','')} @ {d.get('entry_price')}" for d in docs[:20]])
-    elif text == "/status":
-        n_open = len(list(db.collection("signals").where("global_status", "==", "OPEN").stream()))
-        reply = f"<b>Rupaiyya Scanner Online</b>\nOpen signals: <b>{n_open}</b>\nCommands: /audit, /open, /status"
+        rep = "<b>Open:</b> 0" if not docs else f"<b>Open ({len(docs)}):</b>\n" + "\n".join([f"- <b>{d.get('symbol')}</b> ({d.get('setup_id')}) {d.get('side','')} @ {d.get('entry_price')}" for d in docs[:20]])
+    elif cmd == "/status":
+        n = len(list(db.collection("signals").where("global_status", "==", "OPEN").stream()))
+        m = ", ".join((db.collection("config").document("scanner").get().to_dict() or {}).get("disabled_setups", [])) or "None"
+        rep = f"<b>Online</b> | Open: <b>{n}</b> | Muted: <code>{m}</code>"
+    elif cmd == "/scan":
+        run_live_cycle.spawn(); rep = "Spawned <code>run_live_cycle</code>."
+    elif cmd == "/backfill":
+        backfill_open_signals.spawn(); rep = "Spawned <code>backfill_open_signals</code>."
+    elif cmd == "/close" and len(parts) >= 3:
+        db.collection("signals").document(parts[1]).set({"global_status": "CLOSED", "actual_outcome_r": float(parts[2])}, merge=True)
+        rep = f"Closed <code>{parts[1]}</code> at <b>{float(parts[2]):+.2f}R</b>."
+    elif cmd == "/mute" and len(parts) >= 2:
+        db.collection("config").document("scanner").set({"disabled_setups": firestore.ArrayUnion([parts[1]])}, merge=True)
+        rep = f"Muted <code>{parts[1]}</code>."
+    elif cmd == "/unmute" and len(parts) >= 2:
+        db.collection("config").document("scanner").set({"disabled_setups": firestore.ArrayRemove([parts[1]])}, merge=True)
+        rep = f"Unmuted <code>{parts[1]}</code>."
+    elif cmd == "/redeploy":
+        pat = os.environ.get("GITHUB_PAT", "").strip()
+        rep = "Missing GITHUB_PAT" if not pat else f"Dispatch: <b>{requests.post('https://api.github.com/repos/ahmednabeelshah/Rupaiyya/actions/workflows/deploy.yml/dispatches', headers={'Authorization': f'Bearer {pat}'}, json={'ref': 'main'}, timeout=15).status_code}</b>"
+    elif cmd == "/errors":
+        errs = list(db.collection("scanner_logs").order_by("ts", direction=firestore.Query.DESCENDING).limit(5).stream())
+        rep = "No errors." if not errs else "\n---\n".join([html.escape(str((e.to_dict() or {}).get("msg", ""))[:250]) for e in errs])
     else:
-        reply = "Commands: /audit, /open, /status"
-    requests.post(f"https://api.telegram.org/bot{token}/sendMessage", json={"chat_id": chat_id, "text": reply, "parse_mode": "HTML"}, timeout=15)
+        rep = "Cmds: /audit /open /status /scan /backfill /close /mute /unmute /redeploy /errors"
+    requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN'].strip()}/sendMessage", json={"chat_id": cid, "text": rep, "parse_mode": "HTML"}, timeout=15)
     return {"ok": True}
