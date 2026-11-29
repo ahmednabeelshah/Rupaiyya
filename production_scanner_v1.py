@@ -943,63 +943,66 @@ def telegram_webhook(update: dict):
     import html, requests, firebase_admin
     from firebase_admin import credentials, firestore
     from collections import defaultdict
-    msg = update.get("message") or update.get("edited_message") or {}
-    cid = str((msg.get("chat") or {}).get("id", ""))
-    raw_text = (msg.get("text") or "").strip()
-    parts = raw_text.split()
-    cmd = parts[0].lower() if parts else ""
-    if not cid or cid != os.environ.get("TELEGRAM_CHAT_ID", "").strip() or not cmd.startswith("/"):
-        return {"ok": True}
-    if not firebase_admin._apps:
-        firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["SERVICE_ACCOUNT_JSON"])))
-    db = firestore.client()
-    if cmd == "/audit":
-        st = defaultdict(lambda: {"n": 0, "w": 0, "l": 0, "r": 0.0})
-        tot = 0
-        for doc in db.collection("signals").stream():
-            tot += 1; d = doc.to_dict() or {}
-            if d.get("global_status", "") in ("OPEN", "DISCONTINUED"): continue
-            sid = d.get("setup_id") or doc.id.split("_")[0]
-            r = float(d.get("actual_outcome_r") if d.get("actual_outcome_r") is not None else (d.get("shadow_outcome_r") or 0.0))
-            st[sid]["n"] += 1; st[sid]["w"] += int(r > 0); st[sid]["l"] += int(r < 0); st[sid]["r"] += r
-        rows = sorted(st.items(), key=lambda x: (x[1]["r"], -x[1]["l"]))
-        lines = [f"{k[:22]:<22} {v['n']:>2} {int(round(v['w']/v['n']*100)):>3}% {v['r']:>+6.2f}" for k, v in rows]
-        rep = f"Setup Audit ({tot}): None" if not st else f"<b>Attribution</b> ({tot})\n<pre>" + html.escape("\n".join(["SETUP                  N   W%      R"] + lines)) + "</pre>"
-    elif cmd == "/open":
-        docs = [d.to_dict() for d in db.collection("signals").where("global_status", "==", "OPEN").stream()]
-        rep = "<b>Open:</b> 0" if not docs else f"<b>Open ({len(docs)}):</b>\n" + "\n".join([f"- <b>{d.get('symbol')}</b> {d.get('side','')} @ {d.get('entry_price')}" for d in docs[:20]])
-    elif cmd == "/status":
-        n = len(list(db.collection("signals").where("global_status", "==", "OPEN").stream()))
-        rep = f"<b>Online</b> | Open signals: <b>{n}</b>"
-    elif cmd == "/scan":
-        run_live_cycle.spawn(); rep = "Spawned <code>run_live_cycle</code>."
-    elif cmd == "/backfill":
-        backfill_open_signals.spawn(); rep = "Spawned <code>backfill_open_signals</code>."
-    elif cmd == "/redeploy":
-        pat = os.environ.get("GITHUB_PAT", "").strip()
-        if not pat:
-            rep = "Missing GITHUB_PAT"
-        else:
+    try:
+        msg = update.get("message") or update.get("edited_message") or {}
+        cid = str((msg.get("chat") or {}).get("id", ""))
+        raw_text = (msg.get("text") or "").strip()
+        parts = raw_text.split()
+        cmd = parts[0].lower() if parts else ""
+        if not cid or cid != os.environ.get("TELEGRAM_CHAT_ID", "").strip() or not cmd.startswith("/"):
+            return {"ok": True}
+        if not firebase_admin._apps:
+            firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["SERVICE_ACCOUNT_JSON"])))
+        db = firestore.client()
+        if cmd == "/audit":
+            st = defaultdict(lambda: {"n": 0, "w": 0, "l": 0, "r": 0.0})
+            tot = 0
+            for doc in db.collection("signals").stream():
+                tot += 1; d = doc.to_dict() or {}
+                if d.get("global_status", "") in ("OPEN", "DISCONTINUED"): continue
+                sid = d.get("setup_id") or doc.id.split("_")[0]
+                r = float(d.get("actual_outcome_r") if d.get("actual_outcome_r") is not None else (d.get("shadow_outcome_r") or 0.0))
+                st[sid]["n"] += 1; st[sid]["w"] += int(r > 0); st[sid]["l"] += int(r < 0); st[sid]["r"] += r
+            rows = sorted(st.items(), key=lambda x: (x[1]["r"], -x[1]["l"]))
+            lines = [f"{k[:22]:<22} {v['n']:>2} {int(round(v['w']/v['n']*100)):>3}% {v['r']:>+6.2f}" for k, v in rows]
+            rep = f"Setup Audit ({tot}): None" if not st else f"<b>Attribution</b> ({tot})\n<pre>" + html.escape("\n".join(["SETUP                  N   W%      R"] + lines)) + "</pre>"
+        elif cmd == "/open":
+            docs = [d.to_dict() for d in db.collection("signals").where("global_status", "==", "OPEN").stream()]
+            rep = "<b>Open:</b> 0" if not docs else f"<b>Open ({len(docs)}):</b>\n" + "\n".join([f"- <b>{d.get('symbol')}</b> {d.get('side','')} @ {d.get('entry_price')}" for d in docs[:20]])
+        elif cmd == "/status":
+            n = len(list(db.collection("signals").where("global_status", "==", "OPEN").stream()))
+            rep = f"<b>Online</b> | Open signals: <b>{n}</b>"
+        elif cmd == "/scan":
+            run_live_cycle.spawn(); rep = "Spawned <code>run_live_cycle</code>."
+        elif cmd == "/backfill":
+            backfill_open_signals.spawn(); rep = "Spawned <code>backfill_open_signals</code>."
+        elif cmd == "/redeploy":
+            pat = os.environ.get("GITHUB_PAT", "").strip()
             res = requests.post("https://api.github.com/repos/ahmednabeelshah/Rupaiyya/actions/workflows/deploy.yml/dispatches", headers={"Authorization": f"Bearer {pat}", "Accept": "application/vnd.github+json"}, json={"ref": "main"}, timeout=15)
-            rep = f"Dispatch: <b>{res.status_code}</b>" + ("" if res.status_code == 204 else f" ({html.escape(res.text[:120])})")
-    elif cmd == "/patch" and "|||" in raw_text:
-        body = raw_text.split(None, 1)[1]
-        old_s, new_s = [x.strip() for x in body.split("|||", 1)]
-        pat = os.environ.get("GITHUB_PAT", "").strip()
-        u = "https://api.github.com/repos/ahmednabeelshah/Rupaiyya/contents/production_scanner_v1.py"
-        h = {"Authorization": f"Bearer {pat}", "Accept": "application/vnd.github+json"}
-        g = requests.get(u, headers=h).json()
-        code = base64.b64decode(g["content"]).decode()
-        if old_s not in code:
-            rep = "Patch failed: target snippet not found."
+            rep = f"Dispatch: <b>{res.status_code}</b>"
+        elif cmd == "/errors":
+            errs = list(db.collection("scanner_logs").order_by("ts", direction=firestore.Query.DESCENDING).limit(5).stream())
+            rep = "No errors." if not errs else "\n---\n".join([html.escape(str((e.to_dict() or {}).get("msg", ""))[:250]) for e in errs])
+        elif cmd == "/patch":
+            if "|||" not in raw_text:
+                rep = "Usage: <code>/patch old_code ||| new_code</code>"
+            else:
+                body = raw_text.split(None, 1)[1]
+                old_s, new_s = [x.strip() for x in body.split("|||", 1)]
+                pat = os.environ.get("GITHUB_PAT", "").strip()
+                u = "https://api.github.com/repos/ahmednabeelshah/Rupaiyya/contents/production_scanner_v1.py"
+                h = {"Authorization": f"Bearer {pat}", "Accept": "application/vnd.github+json"}
+                g = requests.get(u, headers=h).json()
+                code = base64.b64decode(g["content"]).decode()
+                if old_s not in code:
+                    rep = "Patch failed: target snippet not found."
+                else:
+                    upd = code.replace(old_s, new_s, 1)
+                    res = requests.put(u, headers=h, json={"message": "Mobile /patch via Telegram", "content": base64.b64encode(upd.encode()).decode(), "sha": g["sha"]})
+                    rep = f"Patched & committed (<b>{res.status_code}</b>). Auto-deploying Modal..."
         else:
-            upd = code.replace(old_s, new_s, 1)
-            res = requests.put(u, headers=h, json={"message": "Mobile /patch via Telegram", "content": base64.b64encode(upd.encode()).decode(), "sha": g["sha"]})
-            rep = f"Patched & committed (<b>{res.status_code}</b>). Auto-deploying Modal..."
-    elif cmd == "/errors":
-        errs = list(db.collection("scanner_logs").order_by("ts", direction=firestore.Query.DESCENDING).limit(5).stream())
-        rep = "No errors." if not errs else "\n---\n".join([html.escape(str((e.to_dict() or {}).get("msg", ""))[:250]) for e in errs])
-    else:
-        rep = "Cmds: /audit /open /status /scan /backfill /redeploy /errors /patch"
-    requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN'].strip()}/sendMessage", json={"chat_id": cid, "text": rep, "parse_mode": "HTML"}, timeout=15)
+            rep = "Cmds: /audit /open /status /scan /backfill /redeploy /errors /patch"
+        requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN'].strip()}/sendMessage", json={"chat_id": cid, "text": rep, "parse_mode": "HTML"}, timeout=15)
+    except Exception as e:
+        requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN'].strip()}/sendMessage", json={"chat_id": cid, "text": f"Webhook Err: {html.escape(str(e)[:200])}", "parse_mode": "HTML"}, timeout=15)
     return {"ok": True}
