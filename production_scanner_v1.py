@@ -992,6 +992,11 @@ def telegram_webhook(update: dict):
         return firestore.client()
 
     def resolve_uid(db):
+        cfg_doc = db.collection("config").document("trading").get()
+        if cfg_doc.exists:
+            p_uid = ((cfg_doc.to_dict() or {}).get("primary_uid") or "").strip()
+            if p_uid:
+                return p_uid
         uid = os.environ.get("TELEGRAM_USER_UID", "").strip()
         if uid:
             return uid
@@ -1020,16 +1025,32 @@ def telegram_webhook(update: dict):
             payload_txt = raw_fallback or text_html
             requests.post(
                 f"https://api.telegram.org/bot{tok}/sendDocument",
-                data={"chat_id": chat_id, "caption": f"Output exceeded 3800 chars ({len(payload_txt)} chars)"},
+                data={"chat_id": chat_id, "caption": f"Output attached ({len(payload_txt)} chars)"},
                 files={"document": (filename, payload_txt.encode("utf-8"), "text/plain")},
                 timeout=20,
             )
 
-    def push_code_to_github(new_code, commit_msg):
+    def fetch_github_code():
+        pat = os.environ.get("GITHUB_PAT", "").strip()
+        headers = {"Authorization": f"Bearer {pat}", "Accept": "application/vnd.github+json"}
+        res = requests.get(gh_url, headers=headers, timeout=15)
+        if res.status_code != 200:
+            raise RuntimeError(f"GitHub GET {res.status_code}: {res.text[:200]}")
+        meta = res.json()
+        if meta.get("content"):
+            code_txt = base64.b64decode(meta["content"]).decode("utf-8")
+        elif meta.get("download_url"):
+            code_txt = requests.get(meta["download_url"], headers=headers, timeout=20).text
+        else:
+            raise RuntimeError("GitHub response missing both content and download_url")
+        return code_txt, meta["sha"]
+
+    def push_code_to_github(new_code, commit_msg, sha=None):
         compile(new_code, "production_scanner_v1.py", "exec")
         pat = os.environ.get("GITHUB_PAT", "").strip()
         headers = {"Authorization": f"Bearer {pat}", "Accept": "application/vnd.github+json"}
-        sha = requests.get(gh_url, headers=headers, timeout=15).json()["sha"]
+        if not sha:
+            _, sha = fetch_github_code()
         return requests.put(
             gh_url,
             headers=headers,
@@ -1064,12 +1085,14 @@ def telegram_webhook(update: dict):
 
             sig_ref = db.collection("signals").document(sid)
             user_ref = db.collection("users").document(uid)
+            cfg_ref = db.collection("config").document("trading")
             dec_ref = user_ref.collection("user_signals").document(sid)
             tx = db.transaction()
 
             @firestore.transactional
             def _tg_act(transaction):
                 u_snap = user_ref.get(transaction=transaction)
+                c_snap = cfg_ref.get(transaction=transaction)
                 d_snap = dec_ref.get(transaction=transaction)
                 s_snap = sig_ref.get(transaction=transaction)
                 if not s_snap.exists:
@@ -1107,16 +1130,17 @@ def telegram_webhook(update: dict):
                         return False, "Signal expired", "⏳ Signal expired"
 
                 ud = u_snap.to_dict() or {}
+                cd = (c_snap.to_dict() if c_snap.exists else {}) or {}
                 active_ids = list(ud.get("active_signal_ids") or [])
                 if sid in active_ids:
                     return False, "Already active", "Signal already active"
 
-                max_slots = int(ud.get("max_concurrent_trades") or ud.get("max_slots") or 5)
+                max_slots = int(cd.get("max_concurrent_trades") or ud.get("max_concurrent_trades") or ud.get("max_slots") or 5)
                 cur_active = max(len(active_ids), int(ud.get("active_trade_count") or ud.get("active_count") or 0))
                 if cur_active >= max_slots:
                     return False, f"All {max_slots} slots in use", f"All {max_slots} trade slots in use"
 
-                risk_pct = float(ud.get("risk_pct") or 1.0)
+                risk_pct = float(cd.get("risk_pct") or ud.get("risk_pct") or 1.0)
                 entry_px = float(sd.get("entry") or 0.0)
                 transaction.set(
                     dec_ref,
@@ -1208,7 +1232,49 @@ def telegram_webhook(update: dict):
             return {"ok": True}
 
         db = get_db()
-        if cmd == "/audit":
+        if cmd == "/slots":
+            uid = resolve_uid(db)
+            if len(parts) < 2 or not parts[1].isdigit():
+                c_doc = db.collection("config").document("trading").get()
+                cur_max = ((c_doc.to_dict() if c_doc.exists else {}) or {}).get("max_concurrent_trades", 5)
+                rep = f"Universal max slots: <b>{cur_max}</b>\nUsage: <code>/slots 10</code>"
+            else:
+                new_max = max(1, min(50, int(parts[1])))
+                db.collection("config").document("trading").set(
+                    {
+                        "max_concurrent_trades": new_max,
+                        "primary_uid": uid,
+                        "updated_at": firestore.SERVER_TIMESTAMP,
+                    },
+                    merge=True,
+                )
+                if uid:
+                    db.collection("users").document(uid).set(
+                        {
+                            "max_concurrent_trades": new_max,
+                            "max_slots": new_max,
+                            "updated_at": firestore.SERVER_TIMESTAMP,
+                        },
+                        merge=True,
+                    )
+                rep = f"✅ Universal max slots updated to <b>{new_max}</b> across config & user profile."
+        elif cmd == "/getfile":
+            code_txt, _ = fetch_github_code()
+            requests.post(
+                f"https://api.telegram.org/bot{tok}/sendDocument",
+                data={"chat_id": cid, "caption": f"production_scanner_v1.py ({len(code_txt)} chars)"},
+                files={"document": ("production_scanner_v1.py", code_txt.encode("utf-8"), "text/x-python")},
+                timeout=20,
+            )
+            return {"ok": True}
+        elif cmd == "/pull":
+            if len(parts) < 2 or not parts[1].startswith("http"):
+                rep = "Usage: <code>/pull https://raw.githubusercontent.com/...</code>"
+            else:
+                raw_py = requests.get(parts[1].strip(), timeout=20).text
+                gh_res = push_code_to_github(raw_py, "Mobile /pull via Telegram")
+                rep = f"✅ Syntax verified & deployed from URL (<b>{gh_res.status_code}</b>)."
+        elif cmd == "/audit":
             st = defaultdict(lambda: {"n": 0, "w": 0, "l": 0, "r": 0.0})
             tot = 0
             for doc in db.collection("signals").stream():
@@ -1297,18 +1363,15 @@ def telegram_webhook(update: dict):
             else:
                 body = raw_text.split(None, 1)[1]
                 old_s, new_s = [x.strip() for x in body.split("|||", 1)]
-                pat = os.environ.get("GITHUB_PAT", "").strip()
-                headers = {"Authorization": f"Bearer {pat}", "Accept": "application/vnd.github+json"}
-                g = requests.get(gh_url, headers=headers, timeout=15).json()
-                code = base64.b64decode(g["content"]).decode("utf-8")
+                code, sha = fetch_github_code()
                 if old_s not in code:
                     rep = "Patch failed: target snippet not found."
                 else:
                     upd = code.replace(old_s, new_s, 1)
-                    gh_res = push_code_to_github(upd, "Mobile /patch via Telegram")
+                    gh_res = push_code_to_github(upd, "Mobile /patch via Telegram", sha=sha)
                     rep = f"✅ Syntax verified & patched (<b>{gh_res.status_code}</b>). Auto-deploying Modal..."
         else:
-            rep = "Cmds: /audit /open /status /scan /backfill /redeploy /errors /patch (or send .py with caption /upload)"
+            rep = "Cmds: /slots /open /audit /status /scan /backfill /errors /redeploy /getfile /pull /patch (or send .py with caption /upload)"
 
         send_text_or_doc(cid, rep)
     except SyntaxError as se:
@@ -1330,7 +1393,7 @@ def telegram_webhook(update: dict):
 
 @app.function(region="ap", image=modal.Image.debian_slim().pip_install("fastapi[standard]", "firebase-admin", "pandas", "requests"), secrets=[modal.Secret.from_name("rupaiyya-firebase"), modal.Secret.from_name("rupaiyya-telegram")], timeout=60, scaledown_window=300)
 @modal.fastapi_endpoint(method="POST")
-async def confirm_signal_trade(request):
+async def confirm_signal_trade(request: __import__("importlib.util").util.find_spec("fastapi") and __import__("fastapi").Request or object):
     import os, json, firebase_admin
     from datetime import datetime, timezone
     from fastapi.responses import JSONResponse
