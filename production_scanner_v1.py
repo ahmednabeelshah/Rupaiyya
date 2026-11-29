@@ -1451,7 +1451,9 @@ async def confirm_signal_trade(request: __import__("importlib.util").util.find_s
         active_ids = list(ud.get("active_signal_ids") or [])
         if sid in active_ids:
             return 409, {"ok": False, "detail": "Signal already active"}
-        max_slots = int(ud.get("max_concurrent_trades") or ud.get("max_slots") or 5)
+        cfg_snap = db.collection("config").document("trading").get(transaction=transaction)
+        cfg_d = (cfg_snap.to_dict() if cfg_snap.exists else {}) or {}
+        max_slots = int(cfg_d.get("max_concurrent_trades") or ud.get("max_concurrent_trades") or ud.get("max_slots") or 5)
         cur_active = max(len(active_ids), int(ud.get("active_trade_count") or ud.get("active_count") or 0))
         if cur_active >= max_slots:
             return 409, {"ok": False, "detail": f"All {max_slots} trade slots in use"}
