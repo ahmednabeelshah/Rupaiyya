@@ -981,10 +981,24 @@ def telegram_webhook(update: dict):
         else:
             res = requests.post("https://api.github.com/repos/ahmednabeelshah/Rupaiyya/actions/workflows/deploy.yml/dispatches", headers={"Authorization": f"Bearer {pat}", "Accept": "application/vnd.github+json"}, json={"ref": "main"}, timeout=15)
             rep = f"Dispatch: <b>{res.status_code}</b>" + ("" if res.status_code == 204 else f" ({html.escape(res.text[:120])})")
+    elif cmd == "/patch" and "|||" in raw_text:
+        body = raw_text.split(None, 1)[1]
+        old_s, new_s = [x.strip() for x in body.split("|||", 1)]
+        pat = os.environ.get("GITHUB_PAT", "").strip()
+        u = "https://api.github.com/repos/ahmednabeelshah/Rupaiyya/contents/production_scanner_v1.py"
+        h = {"Authorization": f"Bearer {pat}", "Accept": "application/vnd.github+json"}
+        g = requests.get(u, headers=h).json()
+        code = base64.b64decode(g["content"]).decode()
+        if old_s not in code:
+            rep = "Patch failed: target snippet not found."
+        else:
+            upd = code.replace(old_s, new_s, 1)
+            res = requests.put(u, headers=h, json={"message": "Mobile /patch via Telegram", "content": base64.b64encode(upd.encode()).decode(), "sha": g["sha"]})
+            rep = f"Patched & committed (<b>{res.status_code}</b>). Auto-deploying Modal..."
     elif cmd == "/errors":
         errs = list(db.collection("scanner_logs").order_by("ts", direction=firestore.Query.DESCENDING).limit(5).stream())
         rep = "No errors." if not errs else "\n---\n".join([html.escape(str((e.to_dict() or {}).get("msg", ""))[:250]) for e in errs])
     else:
-        rep = "Cmds: /audit /open /status /scan /backfill /redeploy /errors"
+        rep = "Cmds: /audit /open /status /scan /backfill /redeploy /errors /patch"
     requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN'].strip()}/sendMessage", json={"chat_id": cid, "text": rep, "parse_mode": "HTML"}, timeout=15)
     return {"ok": True}
