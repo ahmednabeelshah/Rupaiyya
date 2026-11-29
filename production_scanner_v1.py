@@ -940,7 +940,7 @@ except ImportError:
 @app.function(region="ap", image=modal.Image.debian_slim().pip_install("fastapi[standard]", "firebase-admin", "pandas", "requests"), secrets=[modal.Secret.from_name("rupaiyya-firebase"), modal.Secret.from_name("rupaiyya-telegram")], timeout=60, scaledown_window=300)
 @modal.fastapi_endpoint(method="POST")
 def telegram_webhook(update: dict):
-    import html, requests, firebase_admin
+    import base64, html, requests, firebase_admin
     from firebase_admin import credentials, firestore
     from collections import defaultdict
     try:
