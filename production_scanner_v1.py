@@ -982,6 +982,7 @@ def telegram_webhook(update: dict):
 
     tok = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     allowed_cid = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    gh_url = "https://api.github.com/repos/ahmednabeelshah/Rupaiyya/contents/production_scanner_v1.py"
 
     def get_db():
         if not firebase_admin._apps:
@@ -1008,7 +1009,40 @@ def telegram_webhook(update: dict):
         )
         return primary[0].id if primary else ""
 
+    def send_text_or_doc(chat_id, text_html, raw_fallback="", filename="output.txt"):
+        if len(text_html) <= 3800:
+            requests.post(
+                f"https://api.telegram.org/bot{tok}/sendMessage",
+                json={"chat_id": chat_id, "text": text_html, "parse_mode": "HTML"},
+                timeout=15,
+            )
+        else:
+            payload_txt = raw_fallback or text_html
+            requests.post(
+                f"https://api.telegram.org/bot{tok}/sendDocument",
+                data={"chat_id": chat_id, "caption": f"Output exceeded 3800 chars ({len(payload_txt)} chars)"},
+                files={"document": (filename, payload_txt.encode("utf-8"), "text/plain")},
+                timeout=20,
+            )
+
+    def push_code_to_github(new_code, commit_msg):
+        compile(new_code, "production_scanner_v1.py", "exec")
+        pat = os.environ.get("GITHUB_PAT", "").strip()
+        headers = {"Authorization": f"Bearer {pat}", "Accept": "application/vnd.github+json"}
+        sha = requests.get(gh_url, headers=headers, timeout=15).json()["sha"]
+        return requests.put(
+            gh_url,
+            headers=headers,
+            json={
+                "message": commit_msg,
+                "content": base64.b64encode(new_code.encode("utf-8")).decode("utf-8"),
+                "sha": sha,
+            },
+            timeout=20,
+        )
+
     try:
+        # 1. Inline button taps (Approve / Reject)
         cb = update.get("callback_query")
         if cb:
             cb_cid = str(((cb.get("message") or {}).get("chat") or {}).get("id", ""))
@@ -1138,10 +1172,39 @@ def telegram_webhook(update: dict):
 
         msg = update.get("message") or update.get("edited_message") or {}
         cid = str((msg.get("chat") or {}).get("id", ""))
+        if not cid or cid != allowed_cid:
+            return {"ok": True}
+
+        # 2. Document upload handler (.py file with caption /upload)
+        doc_obj = msg.get("document")
+        caption = (msg.get("caption") or "").strip().lower()
+        if doc_obj and caption.startswith("/upload"):
+            fname = doc_obj.get("file_name") or ""
+            if not fname.endswith(".py"):
+                send_text_or_doc(cid, "❌ Upload rejected: file must end with <code>.py</code>.")
+                return {"ok": True}
+            f_meta = requests.get(
+                f"https://api.telegram.org/bot{tok}/getFile",
+                params={"file_id": doc_obj["file_id"]},
+                timeout=15,
+            ).json()
+            f_path = f_meta["result"]["file_path"]
+            raw_py = requests.get(
+                f"https://api.telegram.org/file/bot{tok}/{f_path}",
+                timeout=20,
+            ).content.decode("utf-8")
+            gh_res = push_code_to_github(raw_py, f"Mobile /upload ({fname}) via Telegram")
+            send_text_or_doc(
+                cid,
+                f"✅ Syntax verified & pushed <code>{html.escape(fname)}</code> (<b>{gh_res.status_code}</b>). Auto-deploying Modal...",
+            )
+            return {"ok": True}
+
+        # 3. Slash commands
         raw_text = (msg.get("text") or "").strip()
         parts = raw_text.split()
         cmd = parts[0].lower() if parts else ""
-        if not cid or cid != allowed_cid or not cmd.startswith("/"):
+        if not cmd.startswith("/"):
             return {"ok": True}
 
         db = get_db()
@@ -1165,13 +1228,14 @@ def telegram_webhook(update: dict):
                 st[sid]["r"] += r
             rows = sorted(st.items(), key=lambda x: (x[1]["r"], -x[1]["l"]))
             lines = [f"{k[:22]:<22} {v['n']:>2} {int(round(v['w']/v['n']*100)):>3}% {v['r']:>+6.2f}" for k, v in rows]
+            raw_table = "\n".join(["SETUP                  N   W%      R"] + lines)
             rep = (
                 f"Setup Audit ({tot}): None"
                 if not st
-                else f"<b>Attribution</b> ({tot})\n<pre>"
-                + html.escape("\n".join(["SETUP                  N   W%      R"] + lines))
-                + "</pre>"
+                else f"<b>Attribution</b> ({tot})\n<pre>{html.escape(raw_table)}</pre>"
             )
+            send_text_or_doc(cid, rep, raw_fallback=raw_table, filename="audit_report.txt")
+            return {"ok": True}
         elif cmd == "/open":
             open_docs = list(db.collection("signals").where("global_status", "==", "OPEN").stream())
             if not open_docs:
@@ -1215,21 +1279,50 @@ def telegram_webhook(update: dict):
             )
             rep = f"Dispatch: <b>{res.status_code}</b>"
         elif cmd == "/errors":
-            errs = list(db.collection("scanner_logs").order_by("ts", direction=firestore.Query.DESCENDING).limit(5).stream())
-            rep = "No errors." if not errs else "\n---\n".join([html.escape(str((e.to_dict() or {}).get("msg", ""))[:250]) for e in errs])
+            errs = list(db.collection("scanner_logs").order_by("ts", direction=firestore.Query.DESCENDING).limit(10).stream())
+            if not errs:
+                rep = "No errors."
+                send_text_or_doc(cid, rep)
+            else:
+                full_raw = "\n\n---\n\n".join([str((e.to_dict() or {}).get("msg", "")) for e in errs])
+                short_html = "\n---\n".join([html.escape(str((e.to_dict() or {}).get("msg", ""))[:500]) for e in errs[:5]])
+                if len(full_raw) > 3500:
+                    send_text_or_doc(cid, "x" * 4000, raw_fallback=full_raw, filename="scanner_errors.txt")
+                else:
+                    send_text_or_doc(cid, short_html, raw_fallback=full_raw, filename="scanner_errors.txt")
+            return {"ok": True}
+        elif cmd == "/patch":
+            if "|||" not in raw_text:
+                rep = "Usage: <code>/patch old_code ||| new_code</code>"
+            else:
+                body = raw_text.split(None, 1)[1]
+                old_s, new_s = [x.strip() for x in body.split("|||", 1)]
+                pat = os.environ.get("GITHUB_PAT", "").strip()
+                headers = {"Authorization": f"Bearer {pat}", "Accept": "application/vnd.github+json"}
+                g = requests.get(gh_url, headers=headers, timeout=15).json()
+                code = base64.b64decode(g["content"]).decode("utf-8")
+                if old_s not in code:
+                    rep = "Patch failed: target snippet not found."
+                else:
+                    upd = code.replace(old_s, new_s, 1)
+                    gh_res = push_code_to_github(upd, "Mobile /patch via Telegram")
+                    rep = f"✅ Syntax verified & patched (<b>{gh_res.status_code}</b>). Auto-deploying Modal..."
         else:
-            rep = "Cmds: /audit /open /status /scan /backfill /redeploy /errors"
+            rep = "Cmds: /audit /open /status /scan /backfill /redeploy /errors /patch (or send .py with caption /upload)"
 
-        requests.post(
-            f"https://api.telegram.org/bot{tok}/sendMessage",
-            json={"chat_id": cid, "text": rep, "parse_mode": "HTML"},
-            timeout=15,
+        send_text_or_doc(cid, rep)
+    except SyntaxError as se:
+        send_text_or_doc(
+            allowed_cid,
+            f"❌ <b>SyntaxError blocked push</b> (line {se.lineno}): <code>{html.escape(str(se.msg))}</code>",
         )
     except Exception as e:
-        requests.post(
-            f"https://api.telegram.org/bot{tok}/sendMessage",
-            json={"chat_id": allowed_cid, "text": f"Webhook Err: {html.escape(str(e)[:200])}", "parse_mode": "HTML"},
-            timeout=15,
+        err_full = str(e)
+        send_text_or_doc(
+            allowed_cid,
+            f"Webhook Err: <code>{html.escape(err_full[:3500])}</code>",
+            raw_fallback=err_full,
+            filename="webhook_error.txt",
         )
     return {"ok": True}
 
