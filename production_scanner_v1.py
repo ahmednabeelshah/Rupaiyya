@@ -937,7 +937,7 @@ except ImportError:
     Header = lambda d=None: d
     HTTPException = Exception
 
-@app.function(region="ap", image=modal.Image.debian_slim().pip_install("fastapi[standard]", "firebase-admin", "pandas", "requests"), secrets=[modal.Secret.from_name("rupaiyya-firebase"), modal.Secret.from_name("rupaiyya-telegram")], timeout=60)
+@app.function(region="ap", image=modal.Image.debian_slim().pip_install("fastapi[standard]", "firebase-admin", "pandas", "requests"), secrets=[modal.Secret.from_name("rupaiyya-firebase"), modal.Secret.from_name("rupaiyya-telegram")], timeout=60, scaledown_window=300)
 @modal.fastapi_endpoint(method="POST")
 def telegram_webhook(update: dict):
     import html, requests, firebase_admin
@@ -945,7 +945,8 @@ def telegram_webhook(update: dict):
     from collections import defaultdict
     msg = update.get("message") or update.get("edited_message") or {}
     cid = str((msg.get("chat") or {}).get("id", ""))
-    parts = (msg.get("text") or "").strip().split()
+    raw_text = (msg.get("text") or "").strip()
+    parts = raw_text.split()
     cmd = parts[0].lower() if parts else ""
     if not cid or cid != os.environ.get("TELEGRAM_CHAT_ID", "").strip() or not cmd.startswith("/"):
         return {"ok": True}
