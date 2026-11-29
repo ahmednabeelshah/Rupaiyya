@@ -963,6 +963,32 @@ except ImportError:
     Header = lambda d=None: d
     HTTPException = Exception
 
+
+def _notify_tg_error(context_name: str, exc: Exception):
+    import html, traceback, requests
+    tok = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    cid = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not tok or not cid:
+        return
+    tb = traceback.format_exc()
+    msg = f"🚨 <b>{html.escape(context_name)}</b>\n<code>{html.escape(str(exc)[:1200])}</code>"
+    try:
+        requests.post(
+            f"https://api.telegram.org/bot{tok}/sendMessage",
+            json={"chat_id": cid, "text": msg, "parse_mode": "HTML"},
+            timeout=10,
+        )
+        if len(tb) > 400:
+            requests.post(
+                f"https://api.telegram.org/bot{tok}/sendDocument",
+                data={"chat_id": cid, "caption": f"Traceback: {context_name}"},
+                files={"document": (f"{context_name}_traceback.txt", tb.encode("utf-8"), "text/plain")},
+                timeout=15,
+            )
+    except Exception:
+        pass
+
+
 @app.function(
     region="ap",
     image=modal.Image.debian_slim().pip_install("fastapi[standard]", "firebase-admin", "pandas", "requests"),
@@ -1357,6 +1383,39 @@ def telegram_webhook(update: dict):
                 else:
                     send_text_or_doc(cid, short_html, raw_fallback=full_raw, filename="scanner_errors.txt")
             return {"ok": True}
+        elif cmd == "/grep":
+            if len(parts) < 2:
+                rep = "Usage: <code>/grep confirm_signal_trade</code>"
+            else:
+                kw = raw_text.split(None, 1)[1].strip()
+                code, _ = fetch_github_code()
+                hits = [f"{i+1}: {ln}" for i, ln in enumerate(code.splitlines()) if kw in ln]
+                raw_hits = "\n".join(hits[:60]) if hits else f"No matches for '{kw}'."
+                rep = f"<b>Matches ({len(hits)}):</b>\n<pre>{html.escape(raw_hits[:3400])}</pre>"
+                send_text_or_doc(cid, rep, raw_fallback=raw_hits, filename="grep_hits.txt")
+                return {"ok": True}
+        elif cmd == "/lines":
+            if len(parts) < 3 or not parts[1].isdigit() or not parts[2].isdigit():
+                rep = "Usage: <code>/lines 1420 1470</code>"
+            else:
+                s_ln, e_ln = max(1, int(parts[1])), int(parts[2])
+                code, _ = fetch_github_code()
+                all_lns = code.splitlines()
+                snippet = "\n".join(f"{i+1}: {all_lns[i]}" for i in range(s_ln - 1, min(len(all_lns), e_ln)))
+                rep = f"<b>Lines {s_ln}-{e_ln}:</b>\n<pre>{html.escape(snippet[:3400])}</pre>"
+                send_text_or_doc(cid, rep, raw_fallback=snippet, filename=f"lines_{s_ln}_{e_ln}.txt")
+                return {"ok": True}
+        elif cmd == "/active":
+            uid = resolve_uid(db)
+            act_docs = list(db.collection("users").document(uid).collection("user_signals").where("status", "==", "ACTIVE").stream()) if uid else []
+            if not act_docs:
+                rep = "<b>Active trades:</b> 0"
+            else:
+                lines = []
+                for ad in act_docs:
+                    d = ad.to_dict() or {}
+                    lines.append(f"• <b>{d.get('symbol')} {d.get('side')}</b> | Entry: <code>{d.get('entry')}</code> | SL: <code>{d.get('sl')}</code> | TP1: <code>{d.get('tp1')}</code>")
+                rep = f"<b>Active Trades ({len(act_docs)}):</b>\n" + "\n".join(lines)
         elif cmd == "/patch":
             if "|||" not in raw_text:
                 rep = "Usage: <code>/patch old_code ||| new_code</code>"
