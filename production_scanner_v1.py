@@ -1,5 +1,3 @@
-from fastapi import Request
-from fastapi import Header, HTTPException
 import json, os, urllib.request
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -1015,7 +1013,7 @@ def telegram_webhook(update: dict):
 
 @app.function(region="ap", image=modal.Image.debian_slim().pip_install("fastapi[standard]", "firebase-admin", "pandas", "requests"), secrets=[modal.Secret.from_name("rupaiyya-firebase"), modal.Secret.from_name("rupaiyya-telegram")], timeout=60, scaledown_window=300)
 @modal.fastapi_endpoint(method="POST")
-async def confirm_signal_trade(request: Request):
+async def confirm_signal_trade(request):
     import os, json, firebase_admin
     from datetime import datetime, timezone
     from fastapi.responses import JSONResponse
