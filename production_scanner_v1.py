@@ -775,11 +775,11 @@ def run_live_cycle():
     open_signals = list(open_map.values())
     confirmed_sig_ids = {sid for u in db.collection("users").stream() for sid in ((u.to_dict() or {}).get("active_signal_ids") or [])}
     try:
-        confirmed_sig_ids |= {us.to_dict().get("signal_id") for us in db.collection_group("user_signals").where("action", "==", "CONFIRMED").stream()}
+        confirmed_sig_ids |= {us.to_dict().get("signal_id") for us in [us for us in db.collection_group("user_signals").stream() if (us.to_dict() or {}).get("action") == "CONFIRMED"]}
     except Exception:
         pass
         try:
-            confirmed_sig_ids |= {us.to_dict().get("signal_id") for us in db.collection_group("user_signals").where("action", "==", "CONFIRMED").stream()}
+            confirmed_sig_ids |= {us.to_dict().get("signal_id") for us in [us for us in db.collection_group("user_signals").stream() if (us.to_dict() or {}).get("action") == "CONFIRMED"]}
         except Exception:
             pass
     recent_syms = {}
@@ -980,3 +980,47 @@ def confirm_signal_trade(request: dict, authorization: str = Header(None)):
         tx.set(user_ref, {"active_signal_ids": firestore.ArrayUnion([signal_id]), "active_trade_count": new_c, "updated_at": firestore.SERVER_TIMESTAMP}, merge=True)
         return {"ok": True, "signal_id": signal_id, "status": "ACTIVE", "slot_index": new_c, "active_trade_count": new_c, "max_concurrent_trades": max_t}
     return _tx(db.transaction())
+
+@app.function(region="ap", image=modal.Image.debian_slim().pip_install("fastapi[standard]", "firebase-admin", "pandas", "requests"), secrets=[modal.Secret.from_name("rupaiyya-firebase"), modal.Secret.from_name("rupaiyya-telegram")], timeout=60)
+@modal.fastapi_endpoint(method="POST")
+def telegram_webhook(update: dict):
+    import html, requests, firebase_admin
+    from firebase_admin import credentials, firestore
+    from collections import defaultdict
+    msg = update.get("message") or update.get("edited_message") or {}
+    chat_id = str((msg.get("chat") or {}).get("id", ""))
+    allowed = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    text = (msg.get("text") or "").strip().split()[0].lower() if msg.get("text") else ""
+    if not chat_id or chat_id != allowed or not text.startswith("/"):
+        return {"ok": True}
+    if not firebase_admin._apps:
+        firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["SERVICE_ACCOUNT_JSON"])))
+    db = firestore.client()
+    if text == "/audit":
+        st = defaultdict(lambda: {"n": 0, "w": 0, "l": 0, "r": 0.0})
+        total = 0
+        for doc in db.collection("signals").stream():
+            total += 1
+            d = doc.to_dict() or {}
+            if d.get("global_status", "") in ("OPEN", "DISCONTINUED"):
+                continue
+            sid = d.get("setup_id") or doc.id.split("_")[0]
+            r = float(d.get("actual_outcome_r") if d.get("actual_outcome_r") is not None else (d.get("shadow_outcome_r") or 0.0))
+            st[sid]["n"] += 1; st[sid]["w"] += 1 if r > 0 else 0; st[sid]["l"] += 1 if r < 0 else 0; st[sid]["r"] += r
+        if not st:
+            reply = f"Setup Audit ({total} signals): No closed trades yet."
+        else:
+            rows = sorted(st.items(), key=lambda x: (x[1]["r"], -x[1]["l"]))
+            lines = [f"{k[:22]:<22} {v['n']:>2} {int(round((v['w']/v['n'])*100)):>3}% {v['r']:>+6.2f}" for k, v in rows]
+            reply = f"<b>Setup Attribution</b> ({total} docs)\n<pre>" + html.escape("\n".join(["SETUP                  N   W%      R"] + lines)) + "</pre>"
+    elif text == "/open":
+        docs = [d.to_dict() for d in db.collection("signals").where("global_status", "==", "OPEN").stream()]
+        reply = "<b>Open Signals:</b> 0 active trades." if not docs else f"<b>Open Signals ({len(docs)}):</b>\n" + "\n".join([f"- <b>{d.get('symbol')}</b> ({d.get('setup_id')}) {d.get('side','')} @ {d.get('entry_price')}" for d in docs[:20]])
+    elif text == "/status":
+        n_open = len(list(db.collection("signals").where("global_status", "==", "OPEN").stream()))
+        reply = f"<b>Rupaiyya Scanner Online</b>\nOpen signals: <b>{n_open}</b>\nCommands: /audit, /open, /status"
+    else:
+        reply = "Commands: /audit, /open, /status"
+    requests.post(f"https://api.telegram.org/bot{token}/sendMessage", json={"chat_id": chat_id, "text": reply, "parse_mode": "HTML"}, timeout=15)
+    return {"ok": True}
