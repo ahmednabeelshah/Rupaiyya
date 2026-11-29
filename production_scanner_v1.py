@@ -974,22 +974,17 @@ def telegram_webhook(update: dict):
         run_live_cycle.spawn(); rep = "Spawned <code>run_live_cycle</code>."
     elif cmd == "/backfill":
         backfill_open_signals.spawn(); rep = "Spawned <code>backfill_open_signals</code>."
-    elif cmd == "/close" and len(parts) >= 3:
-        sym, r_val = parts[1].upper(), float(parts[2])
-        matches = [d for d in db.collection("signals").where("global_status", "==", "OPEN").stream() if (d.to_dict() or {}).get("symbol", "").upper() == sym]
-        if not matches:
-            rep = f"No open signal found for <b>{sym}</b>."
-        else:
-            for m in matches:
-                m.reference.set({"global_status": "CLOSED", "actual_outcome_r": r_val}, merge=True)
-            rep = f"Closed {len(matches)} <b>{sym}</b> trade(s) at <b>{r_val:+.2f}R</b>."
     elif cmd == "/redeploy":
         pat = os.environ.get("GITHUB_PAT", "").strip()
-        rep = "Missing GITHUB_PAT" if not pat else f"Dispatch: <b>{requests.post('https://api.github.com/repos/ahmednabeelshah/Rupaiyya/actions/workflows/deploy.yml/dispatches', headers={'Authorization': f'Bearer {pat}'}, json={'ref': 'main'}, timeout=15).status_code}</b>"
+        if not pat:
+            rep = "Missing GITHUB_PAT"
+        else:
+            res = requests.post("https://api.github.com/repos/ahmednabeelshah/Rupaiyya/actions/workflows/deploy.yml/dispatches", headers={"Authorization": f"Bearer {pat}", "Accept": "application/vnd.github+json"}, json={"ref": "main"}, timeout=15)
+            rep = f"Dispatch: <b>{res.status_code}</b>" + ("" if res.status_code == 204 else f" ({html.escape(res.text[:120])})")
     elif cmd == "/errors":
         errs = list(db.collection("scanner_logs").order_by("ts", direction=firestore.Query.DESCENDING).limit(5).stream())
         rep = "No errors." if not errs else "\n---\n".join([html.escape(str((e.to_dict() or {}).get("msg", ""))[:250]) for e in errs])
     else:
-        rep = "Cmds: /audit /open /status /scan /backfill /close &lt;SYMBOL&gt; &lt;R&gt; /redeploy /errors"
+        rep = "Cmds: /audit /open /status /scan /backfill /redeploy /errors"
     requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN'].strip()}/sendMessage", json={"chat_id": cid, "text": rep, "parse_mode": "HTML"}, timeout=15)
     return {"ok": True}
