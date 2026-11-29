@@ -1473,6 +1473,11 @@ async def confirm_signal_trade(request: __import__("importlib.util").util.find_s
     except Exception as e:
         return JSONResponse(status_code=401, content={"ok": False, "detail": f"Invalid auth token: {e}"})
     uid = decoded["uid"]
+    _cfg_snap = db.collection("config").document("trading").get()
+    if _cfg_snap.exists:
+        _p_uid = ((_cfg_snap.to_dict() or {}).get("primary_uid") or "").strip()
+        if _p_uid:
+            uid = _p_uid
     req_id = str(payload.get("signal_id") or payload.get("doc_id") or payload.get("id") or "").strip()
     if not req_id:
         return JSONResponse(status_code=400, content={"ok": False, "detail": "signal_id is required"})
