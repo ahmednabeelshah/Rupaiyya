@@ -5,6 +5,9 @@ on:
     - cron: "2,7,12,17,22,27,32,37,42,47,52,57 * * * *"
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 concurrency:
   group: rupaiyya-5m-scalp
   cancel-in-progress: true
@@ -26,3 +29,14 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python scanner_5m.py
+
+      - name: Monthly Keep-Alive Commit
+        if: always()
+        run: |
+          if [ "$(date -u +%d)" = "01" ] && [ "$(date -u +%H)" = "00" ] && [ "$(date -u +%M)" -lt "10" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            date -u > .heartbeat
+            git add .heartbeat
+            git diff --cached --quiet || (git commit -m "chore: keep-alive" && git push)
+          fi
