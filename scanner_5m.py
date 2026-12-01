@@ -62,20 +62,24 @@ def push_fcm_signal(sig_id: str, sym: str, side: str, entry: float):
     except Exception as e:
         print(f"FCM warn: {e}")
 
-# 2. Auto-Close Open Signals & Mirror to User Trades
+# 2. Auto-Close Open Signals (Handles both S01..S30 and 5m Scalp schemas) & Mirror to User Trades
 def manage_open_signals(tickers: dict):
-    now_ms = int(time.time() * 1000)
+    now = datetime.now(timezone.utc)
+    now_ms = int(now.timestamp() * 1000)
     open_docs = list(db.collection("signals").where("global_status", "==", "OPEN").stream())
+
     for doc in open_docs:
         d = doc.to_dict() or {}
         sym = d.get("symbol", "")
-        side = d.get("side", "LONG").upper()
-        entry = float(d.get("entry_price") or 0)
-        sl = float(d.get("stop_loss") or 0)
-        tp1 = float(d.get("tp1_price") or 0)
-        tp2 = float(d.get("tp2_price") or 0)
+        side = str(d.get("side", "LONG")).upper()
+        entry = float(d.get("entry") or d.get("entry_price") or 0)
+        sl = float(d.get("active_sl") or d.get("sl") or d.get("stop_loss") or 0)
+        tp1 = float(d.get("tp1") or d.get("tp1_price") or 0)
+        tp2 = float(d.get("tp2") or d.get("tp2_price") or 0)
+        tp1_hit = bool(d.get("tp1_hit", False))
         ttl = float(d.get("ttl_seconds") or 900)
         created_ts = d.get("created_at")
+        expires_at = d.get("expires_at")
         created_ms = int(created_ts.timestamp() * 1000) if hasattr(created_ts, "timestamp") else now_ms
 
         px = tickers.get(sym)
@@ -84,39 +88,52 @@ def manage_open_signals(tickers: dict):
 
         outcome = None
         exit_px = px
+        update_fields = {}
+
         if side == "LONG":
             if px <= sl:
-                outcome, exit_px = "SL_HIT", sl
+                outcome, exit_px = ("TP1_HIT" if tp1_hit else "SL_HIT"), sl
             elif tp2 > 0 and px >= tp2:
                 outcome, exit_px = "TP2_HIT", tp2
-            elif tp1 > 0 and px >= tp1:
-                outcome, exit_px = "TP1_HIT", tp1
+            elif not tp1_hit and tp1 > 0 and px >= tp1:
+                update_fields = {"tp1_hit": True, "active_sl": entry}
         else:
             if px >= sl:
-                outcome, exit_px = "SL_HIT", sl
+                outcome, exit_px = ("TP1_HIT" if tp1_hit else "SL_HIT"), sl
             elif tp2 > 0 and px <= tp2:
                 outcome, exit_px = "TP2_HIT", tp2
-            elif tp1 > 0 and px <= tp1:
-                outcome, exit_px = "TP1_HIT", tp1
+            elif not tp1_hit and tp1 > 0 and px <= tp1:
+                update_fields = {"tp1_hit": True, "active_sl": entry}
 
-        if not outcome and (now_ms - created_ms) > int(ttl * 1000):
-            outcome = "EXPIRED"
+        if not outcome:
+            if hasattr(expires_at, "timestamp"):
+                if now.timestamp() >= expires_at.timestamp():
+                    outcome = "TP1_HIT" if tp1_hit else "EXPIRED"
+            elif (now_ms - created_ms) > int(ttl * 1000):
+                outcome = "TP1_HIT" if tp1_hit else "EXPIRED"
+
+        if update_fields and not outcome:
+            doc.reference.set(update_fields, merge=True)
+            continue
 
         if not outcome:
             continue
 
-        risk = abs(entry - sl)
+        orig_sl = float(d.get("sl") or d.get("stop_loss") or sl)
+        risk = abs(entry - orig_sl)
         move = (exit_px - entry) if side == "LONG" else (entry - exit_px)
         realized_r = round(move / risk, 3) if risk > 0 else 0.0
 
         doc.reference.set({
             "global_status": outcome,
+            "shadow_status": outcome,
+            "shadow_final": True,
             "exit_price": exit_px,
             "actual_outcome_r": realized_r,
+            "shadow_outcome_r": realized_r,
             "closed_at": firestore.SERVER_TIMESTAMP,
         }, merge=True)
 
-        # Mirror closure to any user who approved this signal
         for ut in db.collection_group("user_trades").where("signal_id", "==", doc.id).where("status", "==", "ACTIVE").stream():
             ut.reference.set({
                 "status": "CLOSED",
@@ -175,15 +192,22 @@ def scan_5m_signals(params: dict):
         tp2 = round(last_close * (1 + tp2_pct if side == "LONG" else 1 - tp2_pct), 6)
 
         db.collection("signals").document(sig_id).set({
+            "signal_id": sig_id,
             "symbol": sym,
             "base": sym.replace("USDT", ""),
             "quote": "USDT",
             "side": side,
             "market_type": "FUTURES",
+            "entry": last_close,
             "entry_price": last_close,
+            "sl": sl,
+            "active_sl": sl,
             "stop_loss": sl,
+            "tp1": tp1,
             "tp1_price": tp1,
+            "tp2": tp2,
             "tp2_price": tp2,
+            "tp1_hit": False,
             "tbr": round(tbr, 4),
             "vol_z": round(vol_z, 2),
             "global_status": "OPEN",
@@ -196,7 +220,8 @@ def scan_5m_signals(params: dict):
 
 # 4. Refresh app_state/{pulse, catalogue, news}
 def refresh_app_state(tickers_24h: list):
-    now_ms = int(time.time() * 1000)
+    now_sec = int(time.time())
+    now_ms = now_sec * 1000
     minute = datetime.now(timezone.utc).minute
     usdt = [t for t in tickers_24h if t["symbol"].endswith("USDT") and float(t.get("quoteVolume", 0)) > 1_000_000]
 
@@ -206,16 +231,10 @@ def refresh_app_state(tickers_24h: list):
     total = max(len(usdt), 1)
     by_sym = {t["symbol"]: t for t in usdt}
 
-    majors = []
-    for b in ["BTC", "ETH", "BNB", "SOL", "XRP"]:
-        row = by_sym.get(f"{b}USDT")
-        if row:
-            majors.append({
-                "base": b,
-                "last_price": float(row["lastPrice"]),
-                "change_24h_pct": float(row["priceChangePercent"]),
-            })
-
+    majors = [
+        {"base": b, "last_price": float(by_sym[f"{b}USDT"]["lastPrice"]), "change_24h_pct": float(by_sym[f"{b}USDT"]["priceChangePercent"])}
+        for b in ["BTC", "ETH", "BNB", "SOL", "XRP"] if f"{b}USDT" in by_sym
+    ]
     pulse_payload = {
         "updated_at": now_ms,
         "sentiment": "BULLISH" if gainers > decliners * 1.2 else ("BEARISH" if decliners > gainers * 1.2 else "NEUTRAL"),
@@ -227,10 +246,11 @@ def refresh_app_state(tickers_24h: list):
         "decliner_pct": round(decliners * 100.0 / total, 1),
         "majors": majors,
     }
-    db.collection("app_state").document("pulse").set({"json": json.dumps(pulse_payload), "updated_at": int(time.time())})
+    db.collection("app_state").document("pulse").set({"json": json.dumps(pulse_payload), "updated_at": now_sec})
 
-    # Hourly catalogue refresh (minute in [0..4])
-    if minute < 5:
+    # Hourly catalogue refresh (or immediately if missing)
+    cat_ref = db.collection("app_state").document("catalogue")
+    if minute < 5 or not cat_ref.get().exists:
         top = sorted(usdt, key=lambda x: float(x.get("quoteVolume", 0)), reverse=True)[:250]
         markets = [{
             "id": f"BINANCE:FUTURES:{t['symbol']}",
@@ -254,10 +274,11 @@ def refresh_app_state(tickers_24h: list):
             "exchange_status": {"BINANCE": {"futures": "OK"}},
             "markets": markets,
         }
-        db.collection("app_state").document("catalogue").set({"json": json.dumps(cat_payload), "updated_at": int(time.time())})
+        cat_ref.set({"json": json.dumps(cat_payload), "updated_at": now_sec})
 
-    # 30-min news refresh (minute in [0..4] or [30..34])
-    if minute < 5 or (30 <= minute < 35):
+    # 30-min news refresh (or immediately if missing)
+    news_ref = db.collection("app_state").document("news")
+    if minute < 5 or (30 <= minute < 35) or not news_ref.get().exists:
         nr = requests.get("https://min-api.cryptocompare.com/data/v2/news/?lang=EN", timeout=8)
         if nr.status_code == 200:
             items = nr.json().get("Data", [])[:25]
@@ -271,7 +292,7 @@ def refresh_app_state(tickers_24h: list):
                 "impact": "NEUTRAL",
             } for it in items if it.get("title")]
             news_payload = {"updated_at": now_ms, "fresh": True, "count": len(stories), "stories": stories}
-            db.collection("app_state").document("news").set({"json": json.dumps(news_payload), "updated_at": int(time.time())})
+            news_ref.set({"json": json.dumps(news_payload), "updated_at": now_sec})
 
 def main():
     params = load_promoted_params()
