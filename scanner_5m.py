@@ -1,70 +1,289 @@
 import os
 import json
 import time
+import math
+from datetime import datetime, timezone
 import requests
 import firebase_admin
-from firebase_admin import credentials, firestore
+from firebase_admin import credentials, firestore, messaging
 
-sa_info = json.loads(os.environ["FIREBASE_SA_JSON"])
+# 1. Initialize Firebase Admin SDK
+sa_json = json.loads(os.environ["FIREBASE_SA_JSON"])
 if not firebase_admin._apps:
-    firebase_admin.initialize_app(credentials.Certificate(sa_info))
+    firebase_admin.initialize_app(credentials.Certificate(sa_json))
 db = firestore.client()
 
+BINANCE_FAPI = "https://fapi.binance.com"
+TELEGRAM_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
 
-def send_telegram(msg: str):
-    token = os.environ.get("TELEGRAM_BOT_TOKEN")
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID")
-    if token and chat_id:
+DEFAULT_PARAMS = {
+    "symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT", "AVAXUSDT", "LINKUSDT", "ADAUSDT", "SUIUSDT"],
+    "tbr_long_min": 0.56,
+    "tbr_short_max": 0.44,
+    "vol_z_min": 1.5,
+    "sl_pct": 0.006,
+    "tp1_pct": 0.006,
+    "tp2_pct": 0.012,
+    "ttl_seconds": 900,
+}
+
+def load_promoted_params():
+    doc = db.collection("private_config").document("scalp_5m_params").get()
+    if doc.exists:
+        cfg = DEFAULT_PARAMS.copy()
+        cfg.update({k: v for k, v in (doc.to_dict() or {}).items() if v is not None})
+        return cfg
+    return DEFAULT_PARAMS
+
+def send_telegram(text: str):
+    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
+        return
+    try:
         requests.post(
-            f"https://api.telegram.org/bot{token}/sendMessage",
-            json={"chat_id": chat_id, "text": msg},
-            timeout=10,
+            f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
+            json={"chat_id": TELEGRAM_CHAT_ID, "text": text, "parse_mode": "HTML"},
+            timeout=8,
         )
+    except Exception as e:
+        print(f"Telegram warn: {e}")
 
-
-def main():
-    cfg_doc = db.collection("private_config").document("scalp_5m_params").get()
-    params = cfg_doc.to_dict() or {"symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT"], "min_move_pct": 0.6}
-
-    signals = []
-    market_pulse = {}
-
-    for sym in params.get("symbols", []):
-        r = requests.get(
-            "https://api.binance.com/api/v3/klines",
-            params={"symbol": sym, "interval": "5m", "limit": 50},
-            timeout=10,
+def push_fcm_signal(sig_id: str, sym: str, side: str, entry: float):
+    try:
+        msg = messaging.Message(
+            notification=messaging.Notification(
+                title=f"{side} {sym} (5m Scalp)",
+                body=f"Entry {entry} • Tap to review levels",
+            ),
+            data={"signal_id": sig_id, "symbol": sym, "side": side},
+            topic="signals",
         )
+        messaging.send(msg)
+    except Exception as e:
+        print(f"FCM warn: {e}")
+
+# 2. Auto-Close Open Signals & Mirror to User Trades
+def manage_open_signals(tickers: dict):
+    now_ms = int(time.time() * 1000)
+    open_docs = list(db.collection("signals").where("global_status", "==", "OPEN").stream())
+    for doc in open_docs:
+        d = doc.to_dict() or {}
+        sym = d.get("symbol", "")
+        side = d.get("side", "LONG").upper()
+        entry = float(d.get("entry_price") or 0)
+        sl = float(d.get("stop_loss") or 0)
+        tp1 = float(d.get("tp1_price") or 0)
+        tp2 = float(d.get("tp2_price") or 0)
+        ttl = float(d.get("ttl_seconds") or 900)
+        created_ts = d.get("created_at")
+        created_ms = int(created_ts.timestamp() * 1000) if hasattr(created_ts, "timestamp") else now_ms
+
+        px = tickers.get(sym)
+        if not px or entry <= 0 or sl <= 0:
+            continue
+
+        outcome = None
+        exit_px = px
+        if side == "LONG":
+            if px <= sl:
+                outcome, exit_px = "SL_HIT", sl
+            elif tp2 > 0 and px >= tp2:
+                outcome, exit_px = "TP2_HIT", tp2
+            elif tp1 > 0 and px >= tp1:
+                outcome, exit_px = "TP1_HIT", tp1
+        else:
+            if px >= sl:
+                outcome, exit_px = "SL_HIT", sl
+            elif tp2 > 0 and px <= tp2:
+                outcome, exit_px = "TP2_HIT", tp2
+            elif tp1 > 0 and px <= tp1:
+                outcome, exit_px = "TP1_HIT", tp1
+
+        if not outcome and (now_ms - created_ms) > int(ttl * 1000):
+            outcome = "EXPIRED"
+
+        if not outcome:
+            continue
+
+        risk = abs(entry - sl)
+        move = (exit_px - entry) if side == "LONG" else (entry - exit_px)
+        realized_r = round(move / risk, 3) if risk > 0 else 0.0
+
+        doc.reference.set({
+            "global_status": outcome,
+            "exit_price": exit_px,
+            "actual_outcome_r": realized_r,
+            "closed_at": firestore.SERVER_TIMESTAMP,
+        }, merge=True)
+
+        # Mirror closure to any user who approved this signal
+        for ut in db.collection_group("user_trades").where("signal_id", "==", doc.id).where("status", "==", "ACTIVE").stream():
+            ut.reference.set({
+                "status": "CLOSED",
+                "close_reason": outcome,
+                "exit_price": exit_px,
+                "realized_r": realized_r,
+                "closed_at": firestore.SERVER_TIMESTAMP,
+            }, merge=True)
+            user_doc = ut.reference.parent.parent
+            if user_doc:
+                user_doc.set({
+                    "active_signal_ids": firestore.ArrayRemove([doc.id]),
+                    "active_trade_count": firestore.Increment(-1),
+                    "updated_at": firestore.SERVER_TIMESTAMP,
+                }, merge=True)
+
+# 3. Scan 5m Candles for New Setups
+def scan_5m_signals(params: dict):
+    bucket = int(time.time() // 300)
+    for sym in params["symbols"]:
+        sig_id = f"{sym}_{bucket}"
+        if db.collection("signals").document(sig_id).get().exists:
+            continue
+
+        r = requests.get(f"{BINANCE_FAPI}/fapi/v1/klines", params={"symbol": sym, "interval": "5m", "limit": 25}, timeout=8)
         if r.status_code != 200:
             continue
         klines = r.json()
-        closes = [float(k[4]) for k in klines]
-        last_close = closes[-1]
-        prev_close = closes[-2]
-        pct_5m = round(((last_close - prev_close) / prev_close) * 100, 3)
+        if len(klines) < 21:
+            continue
 
-        market_pulse[sym] = {"price": last_close, "pct_5m": pct_5m}
+        closed = klines[:-1]
+        last = closed[-1]
+        vols = [float(k[5]) for k in closed[:-1]]
+        mean_v = sum(vols) / len(vols)
+        std_v = math.sqrt(sum((v - mean_v) ** 2 for v in vols) / len(vols)) or 1.0
 
-        if abs(pct_5m) >= float(params.get("min_move_pct", 0.6)):
-            side = "LONG" if pct_5m > 0 else "SHORT"
-            signals.append({
-                "symbol": sym,
-                "side": side,
-                "entry": last_close,
-                "pct_5m": pct_5m,
-                "ts": int(time.time()),
+        last_close = float(last[4])
+        last_vol = float(last[5])
+        taker_buy_vol = float(last[9])
+        tbr = taker_buy_vol / last_vol if last_vol > 0 else 0.5
+        vol_z = (last_vol - mean_v) / std_v
+
+        side = None
+        if vol_z >= params["vol_z_min"] and tbr >= params["tbr_long_min"]:
+            side = "LONG"
+        elif vol_z >= params["vol_z_min"] and tbr <= params["tbr_short_max"]:
+            side = "SHORT"
+
+        if not side:
+            continue
+
+        sl_pct, tp1_pct, tp2_pct = params["sl_pct"], params["tp1_pct"], params["tp2_pct"]
+        sl = round(last_close * (1 - sl_pct if side == "LONG" else 1 + sl_pct), 6)
+        tp1 = round(last_close * (1 + tp1_pct if side == "LONG" else 1 - tp1_pct), 6)
+        tp2 = round(last_close * (1 + tp2_pct if side == "LONG" else 1 - tp2_pct), 6)
+
+        db.collection("signals").document(sig_id).set({
+            "symbol": sym,
+            "base": sym.replace("USDT", ""),
+            "quote": "USDT",
+            "side": side,
+            "market_type": "FUTURES",
+            "entry_price": last_close,
+            "stop_loss": sl,
+            "tp1_price": tp1,
+            "tp2_price": tp2,
+            "tbr": round(tbr, 4),
+            "vol_z": round(vol_z, 2),
+            "global_status": "OPEN",
+            "ttl_seconds": params["ttl_seconds"],
+            "created_at": firestore.SERVER_TIMESTAMP,
+        }, merge=True)
+
+        push_fcm_signal(sig_id, sym, side, last_close)
+        send_telegram(f"⚡ <b>{side} {sym}</b> (5m)\nEntry: <code>{last_close}</code>\nSL: <code>{sl}</code> | TP1: <code>{tp1}</code> | TP2: <code>{tp2}</code>\nTBR: {tbr:.2f} | VolZ: {vol_z:.1f}")
+
+# 4. Refresh app_state/{pulse, catalogue, news}
+def refresh_app_state(tickers_24h: list):
+    now_ms = int(time.time() * 1000)
+    minute = datetime.now(timezone.utc).minute
+    usdt = [t for t in tickers_24h if t["symbol"].endswith("USDT") and float(t.get("quoteVolume", 0)) > 1_000_000]
+
+    gainers = sum(1 for t in usdt if float(t["priceChangePercent"]) > 0.25)
+    decliners = sum(1 for t in usdt if float(t["priceChangePercent"]) < -0.25)
+    flat = len(usdt) - gainers - decliners
+    total = max(len(usdt), 1)
+    by_sym = {t["symbol"]: t for t in usdt}
+
+    majors = []
+    for b in ["BTC", "ETH", "BNB", "SOL", "XRP"]:
+        row = by_sym.get(f"{b}USDT")
+        if row:
+            majors.append({
+                "base": b,
+                "last_price": float(row["lastPrice"]),
+                "change_24h_pct": float(row["priceChangePercent"]),
             })
-            send_telegram(f"⚡ 5M SCALP [{side}] {sym} @ {last_close} ({pct_5m}%)")
 
-    db.collection("app_state").document("scalp_5m").set({
-        "updated_at": int(time.time()),
-        "signals": signals,
-    })
-    db.collection("app_state").document("markets_pulse").set({
-        "updated_at": int(time.time()),
-        "markets": market_pulse,
-    })
+    pulse_payload = {
+        "updated_at": now_ms,
+        "sentiment": "BULLISH" if gainers > decliners * 1.2 else ("BEARISH" if decliners > gainers * 1.2 else "NEUTRAL"),
+        "total_tracked": len(usdt),
+        "gainers": gainers,
+        "decliners": decliners,
+        "flat": flat,
+        "gainer_pct": round(gainers * 100.0 / total, 1),
+        "decliner_pct": round(decliners * 100.0 / total, 1),
+        "majors": majors,
+    }
+    db.collection("app_state").document("pulse").set({"json": json.dumps(pulse_payload), "updated_at": int(time.time())})
 
+    # Hourly catalogue refresh (minute in [0..4])
+    if minute < 5:
+        top = sorted(usdt, key=lambda x: float(x.get("quoteVolume", 0)), reverse=True)[:250]
+        markets = [{
+            "id": f"BINANCE:FUTURES:{t['symbol']}",
+            "exchange": "BINANCE",
+            "market_type": "FUTURES",
+            "symbol": t["symbol"],
+            "pair": f"{t['symbol'][:-4]}/USDT",
+            "contract_id": t["symbol"],
+            "base": t["symbol"][:-4],
+            "quote": "USDT",
+            "last_price": float(t["lastPrice"]),
+            "change_24h_pct": float(t["priceChangePercent"]),
+            "volume_24h": float(t["quoteVolume"]),
+            "high_24h": float(t["highPrice"]),
+            "low_24h": float(t["lowPrice"]),
+            "active": True,
+        } for t in top]
+        cat_payload = {
+            "updated_at": now_ms,
+            "count": len(markets),
+            "exchange_status": {"BINANCE": {"futures": "OK"}},
+            "markets": markets,
+        }
+        db.collection("app_state").document("catalogue").set({"json": json.dumps(cat_payload), "updated_at": int(time.time())})
+
+    # 30-min news refresh (minute in [0..4] or [30..34])
+    if minute < 5 or (30 <= minute < 35):
+        nr = requests.get("https://min-api.cryptocompare.com/data/v2/news/?lang=EN", timeout=8)
+        if nr.status_code == 200:
+            items = nr.json().get("Data", [])[:25]
+            stories = [{
+                "id": str(it.get("id")),
+                "headline": it.get("title"),
+                "source": it.get("source"),
+                "published_at": int(it.get("published_on", 0)) * 1000,
+                "url": it.get("url"),
+                "symbols": [c.strip().upper() for c in it.get("categories", "").split("|") if c.strip().isalpha()][:4],
+                "impact": "NEUTRAL",
+            } for it in items if it.get("title")]
+            news_payload = {"updated_at": now_ms, "fresh": True, "count": len(stories), "stories": stories}
+            db.collection("app_state").document("news").set({"json": json.dumps(news_payload), "updated_at": int(time.time())})
+
+def main():
+    params = load_promoted_params()
+    r = requests.get(f"{BINANCE_FAPI}/fapi/v1/ticker/24hr", timeout=10)
+    tickers_24h = r.json() if r.status_code == 200 else []
+    price_map = {t["symbol"]: float(t["lastPrice"]) for t in tickers_24h if "symbol" in t and "lastPrice" in t}
+
+    manage_open_signals(price_map)
+    scan_5m_signals(params)
+    if tickers_24h:
+        refresh_app_state(tickers_24h)
+    print(f"Done at {datetime.now(timezone.utc).isoformat()}")
 
 if __name__ == "__main__":
     main()
