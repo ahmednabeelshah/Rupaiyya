@@ -1,4 +1,4 @@
-﻿name: Build Rupaiyya APK
+name: Build Rupaiyya APK
 
 on:
   push:
