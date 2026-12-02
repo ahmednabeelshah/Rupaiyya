@@ -1,0 +1,28 @@
+name: Rupaiyya Market Refresh
+on:
+  schedule:
+    - cron: '4,9,14,19,24,29,34,39,44,49,54,59 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['market_refresh.py','.github/workflows/market_refresh.yml']
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-market-refresh
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install firebase-admin==6.6.0 'ccxt>=4.4,<5'
+      - name: Refresh verified markets
+        env:
+          FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
+        run: python market_refresh.py

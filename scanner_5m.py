@@ -46,7 +46,7 @@ def send_telegram(text: str):
             timeout=8,
         )
     except Exception as e:
-        print(f"Telegram warn: {e}")
+        print(f"Telegram warn: {type(e).__name__}")
 
 def push_fcm_signal(sig_id: str, sym: str, side: str, entry: float):
     try:
@@ -160,6 +160,7 @@ def scan_5m_signals(params: dict):
 
         r = requests.get(f"{BINANCE_FAPI}/fapi/v1/klines", params={"symbol": sym, "interval": "5m", "limit": 25}, timeout=8)
         if r.status_code != 200:
+            print("Candle request failed",sym,r.status_code)
             continue
         klines = r.json()
         if len(klines) < 21:
@@ -218,75 +219,26 @@ def scan_5m_signals(params: dict):
         push_fcm_signal(sig_id, sym, side, last_close)
         send_telegram(f"⚡ <b>{side} {sym}</b> (5m)\nEntry: <code>{last_close}</code>\nSL: <code>{sl}</code> | TP1: <code>{tp1}</code> | TP2: <code>{tp2}</code>\nTBR: {tbr:.2f} | VolZ: {vol_z:.1f}")
 
-# 4. Refresh app_state/{pulse, catalogue, news}
-def refresh_app_state(tickers_24h: list):
-    now_sec = int(time.time())
-    now_ms = now_sec * 1000
-    minute = datetime.now(timezone.utc).minute
-    usdt = [t for t in tickers_24h if t["symbol"].endswith("USDT") and float(t.get("quoteVolume", 0)) > 1_000_000]
-
-    gainers = sum(1 for t in usdt if float(t["priceChangePercent"]) > 0.25)
-    decliners = sum(1 for t in usdt if float(t["priceChangePercent"]) < -0.25)
-    flat = len(usdt) - gainers - decliners
-    total = max(len(usdt), 1)
-    by_sym = {t["symbol"]: t for t in usdt}
-
-    majors = [
-        {"base": b, "last_price": float(by_sym[f"{b}USDT"]["lastPrice"]), "change_24h_pct": float(by_sym[f"{b}USDT"]["priceChangePercent"])}
-        for b in ["BTC", "ETH", "BNB", "SOL", "XRP"] if f"{b}USDT" in by_sym
-    ]
-    pulse_payload = {
-        "updated_at": now_ms,
-        "sentiment": "BULLISH" if gainers > decliners * 1.2 else ("BEARISH" if decliners > gainers * 1.2 else "NEUTRAL"),
-        "total_tracked": len(usdt),
-        "gainers": gainers,
-        "decliners": decliners,
-        "flat": flat,
-        "gainer_pct": round(gainers * 100.0 / total, 1),
-        "decliner_pct": round(decliners * 100.0 / total, 1),
-        "majors": majors,
-    }
-    db.collection("app_state").document("pulse").set({"json": json.dumps(pulse_payload), "updated_at": now_sec})
-
-    # Hourly catalogue refresh (or immediately if missing)
-    cat_ref = db.collection("app_state").document("catalogue")
-    if minute < 5 or not cat_ref.get().exists:
-        top = sorted(usdt, key=lambda x: float(x.get("quoteVolume", 0)), reverse=True)[:250]
-        markets = [{
-            "id": f"BINANCE:FUTURES:{t['symbol']}",
-            "exchange": "BINANCE",
-            "market_type": "FUTURES",
-            "symbol": t["symbol"],
-            "pair": f"{t['symbol'][:-4]}/USDT",
-            "contract_id": t["symbol"],
-            "base": t["symbol"][:-4],
-            "quote": "USDT",
-            "last_price": float(t["lastPrice"]),
-            "change_24h_pct": float(t["priceChangePercent"]),
-            "volume_24h": float(t["quoteVolume"]),
-            "high_24h": float(t["highPrice"]),
-            "low_24h": float(t["lowPrice"]),
-            "active": True,
-        } for t in top]
-        cat_payload = {
-            "updated_at": now_ms,
-            "count": len(markets),
-            "exchange_status": {"BINANCE": {"futures": "OK"}},
-            "markets": markets,
-        }
-        cat_ref.set({"json": json.dumps(cat_payload), "updated_at": now_sec})
-
 def main():
-    params = load_promoted_params()
-    r = requests.get(f"{BINANCE_FAPI}/fapi/v1/ticker/24hr", timeout=10)
-    tickers_24h = r.json() if r.status_code == 200 else []
-    price_map = {t["symbol"]: float(t["lastPrice"]) for t in tickers_24h if "symbol" in t and "lastPrice" in t}
+    health=db.collection("app_state").document("scanner_health")
+    now=int(time.time())
+    try:
+        r=requests.get(f"{BINANCE_FAPI}/fapi/v1/ticker/24hr",timeout=10)
+        tickers=r.json() if r.status_code==200 else []
+        if not isinstance(tickers,list) or not tickers:
+            status="GEOBLOCKED" if r.status_code==451 else "UNAVAILABLE"
+            health.set(dict(status=status,http_status=r.status_code,last_attempt_at=now,source="BINANCE"),merge=True)
+            print("Scanner paused; original market data unavailable",r.status_code)
+            return
+        prices={t["symbol"]:float(t["lastPrice"]) for t in tickers if "symbol" in t and "lastPrice" in t}
+        if not prices:
+            health.set(dict(status="UNAVAILABLE",last_attempt_at=now,source="BINANCE"),merge=True)
+            return
+        manage_open_signals(prices)
+        scan_5m_signals(load_promoted_params())
+        health.set(dict(status="SCANNER_RAN",last_attempt_at=now,last_success_at=int(time.time()),source="BINANCE",ticker_count=len(prices)),merge=True)
+    except Exception as e:
+        health.set(dict(status="ERROR",last_attempt_at=now,error_type=type(e).__name__,source="BINANCE"),merge=True)
+        raise
 
-    manage_open_signals(price_map)
-    scan_5m_signals(params)
-    if tickers_24h:
-        refresh_app_state(tickers_24h)
-    print(f"Done at {datetime.now(timezone.utc).isoformat()}")
-
-if __name__ == "__main__":
-    main()
+if __name__=="__main__": main()

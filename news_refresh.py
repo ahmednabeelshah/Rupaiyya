@@ -1,28 +1,121 @@
-import os,json,time,re,hashlib,requests,firebase_admin,xml.etree.ElementTree as ET
-from firebase_admin import credentials,firestore
-from email.utils import parsedate_to_datetime
+"""Independent public RSS news refresh. No market or trade writes."""
+
+import hashlib
+import json
+import os
+import re
+import time
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
-feeds={'CoinDesk':'https://www.coindesk.com/arc/outboundfeeds/rss/','Cointelegraph':'https://cointelegraph.com/rss','Decrypt':'https://decrypt.co/feed/'}
-now=int(time.time())
-def fetch(pair):
- source,url=pair; items=[]
- try:
-  r=requests.get(url,timeout=15); r.raise_for_status()
-  if len(r.content)>2000000: raise ValueError('RSS too large')
-  for x in ET.fromstring(r.content).findall('.//item'):
-   try:
-    title=(x.findtext('title') or '').strip(); link=(x.findtext('link') or '').strip(); published=int(parsedate_to_datetime(x.findtext('pubDate')).timestamp())
-    if not title or not link.startswith('https://') or not 0<published<=now+300: continue
-    words=set(re.findall('[a-z]+',title.lower())); bull=bool(words.intersection({'rally','surge','soars','approval','inflows','gains'})); bear=bool(words.intersection({'crash','plunge','hack','exploit','outflows','losses'})); label='BULLISH' if bull and not bear else 'BEARISH' if bear and not bull else 'NEUTRAL'
-    items.append(dict(id=hashlib.sha256(link.encode()).hexdigest()[:24],headline=title,title=title,source=source,published_at=published*1000,url=link,symbols=[],impact=label,sentiment=label,sentiment_method='headline_keyword_heuristic'))
-   except Exception: continue
- except Exception as e: print(source,type(e).__name__)
- print(source,len(items)); return items
-with ThreadPoolExecutor(max_workers=3) as pool: batches=list(pool.map(fetch,feeds.items()))
-items=[i for batch in batches for i in batch]
-assert items,'No valid RSS stories; cache preserved'
-firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ['FIREBASE_SA_JSON'])))
-db=firestore.client(); ref=db.collection('app_state').document('news'); old=ref.get().to_dict() or {}; cache=json.loads(old.get('json','{}')).get('stories',[]); merged={x['url']:x for x in items}
-for x in cache:
- if isinstance(x,dict) and isinstance(x.get('published_at'),(int,float)) and (now-172800)*1000<=x['published_at']<=(now+300)*1000 and isinstance(x.get('url'),str): merged.setdefault(x['url'],x)
-stories=sorted(merged.values(),key=lambda x:x['published_at'],reverse=True)[:40]; payload=dict(updated_at=now*1000,fresh=(now-stories[0]['published_at']/1000)<21600,partial=any(not b for b in batches),count=len(stories),stories=stories); ref.set(dict(json=json.dumps(payload),updated_at=now),merge=True); print('Published',len(stories),'stories')
+from email.utils import parsedate_to_datetime
+
+import firebase_admin
+from firebase_admin import credentials, firestore
+import requests
+
+
+FEEDS = {
+    "CoinDesk": "https://www.coindesk.com/arc/outboundfeeds/rss/",
+    "Cointelegraph": "https://cointelegraph.com/rss",
+    "Decrypt": "https://decrypt.co/feed/",
+}
+
+
+def impact(title):
+    # Conservative headline-level directional clues, not model predictions.
+    positive = re.search(r"\b(rally|rallies|rebounds?|recovery|surges?|soars?|inflows?|record high|gains?|bullish|price jumps?)\b", title, re.I)
+    negative = re.search(r"\b(crash(?:es)?|plunges?|hack(?:ed|s)?|exploits?|outflows?|sell-off|losses?|bearish|depeg(?:s|ged)?|scam(?:s)?|fraud|crackdown|liquidations?|price falls?)\b", title, re.I)
+    if re.search(r"\b(volume|funding|open interest)\b", title, re.I) and not re.search(r"\b(price|rally|losses|outflows?|inflows?)\b", title, re.I):
+        return "NEUTRAL"
+    if positive and not negative:
+        return "BULLISH"
+    if negative and not positive:
+        return "BEARISH"
+    return "NEUTRAL"
+
+
+def fetch_feed(source, url, now):
+    try:
+        response = requests.get(url, timeout=(5, 15))
+        response.raise_for_status()
+        if len(response.content) > 2_000_000:
+            raise ValueError("RSS response too large")
+        articles = []
+        for item in ET.fromstring(response.content).findall(".//item"):
+            title = (item.findtext("title") or "").strip()
+            link = (item.findtext("link") or "").strip()
+            try:
+                published = int(parsedate_to_datetime(item.findtext("pubDate")).timestamp())
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not title or not link.startswith("https://") or published <= 0 or published > now + 300:
+                continue
+            label = impact(title)
+            articles.append({
+                "id": hashlib.sha256(link.encode()).hexdigest()[:24],
+                "title": title,
+                "headline": title,
+                "source": source,
+                "published_at": published * 1000,
+                "url": link,
+                "symbols": [],
+                "impact": label,
+                "sentiment": label,
+                "sentiment_method": "headline_keyword_heuristic",
+                "disclaimer": "Informational headline classification only; not a price prediction.",
+            })
+        print(f"{source}: {len(articles)} valid stories")
+        return articles
+    except Exception as exc:
+        print(f"{source}: {type(exc).__name__}")
+        return []
+
+
+def main():
+    now = int(time.time())
+    app = firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["FIREBASE_SA_JSON"])))
+    db = firestore.client(app=app)
+    ref = db.collection("app_state").document("news")
+    with ThreadPoolExecutor(max_workers=len(FEEDS)) as pool:
+        batches = list(pool.map(lambda pair: fetch_feed(*pair, now), FEEDS.items()))
+    incoming = [article for batch in batches for article in batch]
+    old = ref.get().to_dict() or {}
+    if not incoming:
+        try:
+            payload = json.loads(old.get("json", "{}"))
+            if payload:
+                payload.update(fresh=False, partial=True, last_attempt_at=now*1000)
+                ref.set({"json":json.dumps(payload)}, merge=True)
+        except (TypeError, ValueError, AttributeError):
+            pass
+        raise RuntimeError("All news feeds failed; existing cache retained")
+    try:
+        cached = json.loads(old.get("json", "{}" )).get("stories", [])
+    except (TypeError, ValueError, AttributeError):
+        cached = []
+    by_url = {}
+    for article in incoming:
+        by_url[article["url"]] = article
+    for article in cached:
+        if not isinstance(article, dict):
+            continue
+        url = article.get("url")
+        published = article.get("published_at")
+        if isinstance(url, str) and url.startswith("https://") and isinstance(published, (int, float)) and (now - 172800) * 1000 <= published <= (now + 300) * 1000:
+            by_url.setdefault(url, article)
+    stories = sorted(by_url.values(), key=lambda item: item["published_at"], reverse=True)[:40]
+    age = max(0, now - stories[0]["published_at"] / 1000)
+    payload = {
+        "updated_at": now * 1000,
+        "fresh": age < 5400,
+        "last_attempt_at": now * 1000,
+        "partial": any(not batch for batch in batches),
+        "count": len(stories),
+        "stories": stories,
+    }
+    ref.set({"json": json.dumps(payload), "updated_at": now}, merge=True)
+    print(f"Published {len(stories)} stories; newest age {age / 60:.1f} minutes")
+
+
+if __name__ == "__main__":
+    main()
