@@ -1,0 +1,25 @@
+name: Rupaiyya Composite Paper Research
+on:
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-composite-paper
+  cancel-in-progress: false
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install firebase-admin==6.6.0 'ccxt>=4.4,<5'
+      - name: Validate scanner
+        run: python composite_paper_scanner.py --self-test
+      - name: Record closed-bar paper evidence
+        env:
+          FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
+        run: python composite_paper_scanner.py

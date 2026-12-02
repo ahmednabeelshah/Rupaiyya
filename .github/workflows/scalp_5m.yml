@@ -13,6 +13,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  composite_paper_refresh:
+    needs: public_market_refresh
+    uses: ./.github/workflows/composite_paper.yml
+    secrets: inherit
+
   public_market_refresh:
     uses: ./.github/workflows/market_refresh.yml
     secrets: inherit
