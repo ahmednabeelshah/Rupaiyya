@@ -1,0 +1,27 @@
+name: Rupaiyya News Refresh
+on:
+  schedule:
+    - cron: '8,23,38,53 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['news_refresh.py','.github/workflows/news_refresh.yml']
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-news-refresh
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install firebase-admin==6.6.0 requests==2.32.3
+      - name: Refresh news
+        env:
+          FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
+        run: python news_refresh.py

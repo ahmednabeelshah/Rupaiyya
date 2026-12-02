@@ -276,24 +276,6 @@ def refresh_app_state(tickers_24h: list):
         }
         cat_ref.set({"json": json.dumps(cat_payload), "updated_at": now_sec})
 
-    # 30-min news refresh (or immediately if missing)
-    news_ref = db.collection("app_state").document("news")
-    if minute < 5 or (30 <= minute < 35) or not news_ref.get().exists:
-        nr = requests.get("https://min-api.cryptocompare.com/data/v2/news/?lang=EN", timeout=8)
-        if nr.status_code == 200:
-            items = nr.json().get("Data", [])[:25]
-            stories = [{
-                "id": str(it.get("id")),
-                "headline": it.get("title"),
-                "source": it.get("source"),
-                "published_at": int(it.get("published_on", 0)) * 1000,
-                "url": it.get("url"),
-                "symbols": [c.strip().upper() for c in it.get("categories", "").split("|") if c.strip().isalpha()][:4],
-                "impact": "NEUTRAL",
-            } for it in items if it.get("title")]
-            news_payload = {"updated_at": now_ms, "fresh": True, "count": len(stories), "stories": stories}
-            news_ref.set({"json": json.dumps(news_payload), "updated_at": now_sec})
-
 def main():
     params = load_promoted_params()
     r = requests.get(f"{BINANCE_FAPI}/fapi/v1/ticker/24hr", timeout=10)
