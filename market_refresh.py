@@ -29,7 +29,7 @@ def identity(base):
 def venue(task):
     name, kind, cls = task
     try:
-        ex=getattr(ccxt,cls)({'enableRateLimit':True,'timeout':12000,'options':{'defaultType':'spot' if kind=='spot' else 'swap'}})
+        ex=getattr(ccxt,"gate" if cls=="gateio" and hasattr(ccxt,"gate") else cls)({'enableRateLimit':True,'timeout':12000,'options':{'defaultType':'spot' if kind=='spot' else 'swap'}})
         markets=ex.load_markets()
         tickers=ex.fetch_tickers()
         rows=[]

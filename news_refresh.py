@@ -76,6 +76,10 @@ def main():
     app = firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["FIREBASE_SA_JSON"])))
     db = firestore.client(app=app)
     ref = db.collection("app_state").document("news")
+    previous = ref.get().to_dict() or {}
+    if 0 <= now-int(previous.get("updated_at") or 0)<600:
+        print("News refresh not yet due")
+        return
     with ThreadPoolExecutor(max_workers=len(FEEDS)) as pool:
         batches = list(pool.map(lambda pair: fetch_feed(*pair, now), FEEDS.items()))
     incoming = [article for batch in batches for article in batch]

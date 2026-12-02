@@ -1,5 +1,6 @@
 name: Rupaiyya News Refresh
 on:
+  workflow_call:
   schedule:
     - cron: '8,23,38,53 * * * *'
   workflow_dispatch:

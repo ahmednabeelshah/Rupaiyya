@@ -13,6 +13,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  public_market_refresh:
+    uses: ./.github/workflows/market_refresh.yml
+    secrets: inherit
+  public_news_refresh:
+    uses: ./.github/workflows/news_refresh.yml
+    secrets: inherit
   run-scanner:
     runs-on: ubuntu-latest
     timeout-minutes: 3
