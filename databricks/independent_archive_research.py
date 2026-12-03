@@ -59,12 +59,16 @@ def fetch(job):
                 if not all(math.isfinite(x) for x in (o, h, l, close, volume)) or not (0 < l <= min(o, close) <= max(o, close) <= h and volume >= 0):
                     raise RuntimeError(f"Invalid OHLCV: {filename}")
                 records.append((f"binance_archive|perp|{symbol}", ts, o, h, l, close, volume))
-    if [row[1] for row in records] != list(range(start, start + hours * HOUR, HOUR)):
+    timestamps = [row[1] for row in records]
+    if not timestamps or timestamps != sorted(set(timestamps)) or any(
+        ts < start or ts >= start + hours * HOUR or (ts - start) % HOUR for ts in timestamps
+    ):
         raise RuntimeError(f"Missing, duplicate, or off-grid candles: {filename}")
+    missing_hours = hours - len(timestamps)
     if not cache.exists() or not checksum.exists():
         cache.write_bytes(raw)
         checksum.write_text(digest)
-    return filename, digest, records
+    return filename, digest, records, missing_hours
 
 now = datetime.now(timezone.utc)
 # End at the month before last to allow publication time.
@@ -73,7 +77,7 @@ months = [(y, m) for y in range(START_YEAR, now.year + 1) for m in range(1, 13)
 jobs = [(symbol, year, month) for symbol in SYMBOLS for year, month in months]
 with ThreadPoolExecutor(max_workers=8) as pool:
     loaded = list(pool.map(fetch, jobs))
-inventory = [(name, sha) for name, sha, _ in loaded]
+inventory = [(name, sha) for name, sha, _, _ in loaded]
 snapshot = hashlib.sha256(json.dumps(inventory).encode()).hexdigest()
 fingerprint = hashlib.sha256((snapshot + source_hash).encode()).hexdigest()
 checkpoint_file = ROOT / f"{fingerprint}.json"
@@ -82,7 +86,7 @@ if checkpoint_file.is_file():
     if saved.get("status") != "BATCH_COMPLETE" or saved.get("fingerprint") != fingerprint:
         raise RuntimeError("Invalid independent checkpoint")
     dbutils.notebook.exit(json.dumps({**saved, "status": "ALL_BATCHES_COMPLETE"}))
-records = [row for _, _, rows in loaded for row in rows]
+records = [row for _, _, rows, _ in loaded for row in rows]
 bars = spark.createDataFrame(records, "market_id STRING, ts_ms LONG, open DOUBLE, high DOUBLE, low DOUBLE, close DOUBLE, volume DOUBLE")
 coverage = bars.agg(F.min("ts_ms").alias("first"), F.max("ts_ms").alias("last"),
                     F.count("*").alias("rows"), F.countDistinct("market_id").alias("markets")).first()
@@ -188,7 +192,7 @@ report = json.dumps({
     "snapshot_rows": coverage.rows, "snapshot_markets": coverage.markets,
     "first_ms": coverage.first, "last_ms": coverage.last, "split_cutoffs_ms": [row.asDict() for row in periods.collect()],
     "status": "BATCH_COMPLETE", "research_only": True, "batch": {"lookback": LOOKBACK, "hold": HOLD},
-    "snapshot": snapshot, "fingerprint": fingerprint, "archive_files": len(inventory), "entry": "next hourly open", "exit": f"{HOLD}th hourly bar close",
+    "snapshot": snapshot, "fingerprint": fingerprint, "archive_files": len(inventory), "missing_hours": sum(missing for _, _, _, missing in loaded), "entry": "next hourly open", "exit": f"{HOLD}th hourly bar close",
     "validation_scope": "Development-only hourly OHLCV screen; historical OOS excluded. Independent verified Binance USD-M archive; pilot universe of BTC, ETH and SOL. Portfolio drawdown, actual funding and asset identity are unverified.",
     "seconds": round(time.monotonic() - START, 2), "rules_tested": len(rules),
     "development_candidates": candidates, "summary": summary,
