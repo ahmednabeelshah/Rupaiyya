@@ -1,6 +1,9 @@
 name: Autonomous research batch
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['databricks/autonomous_research_v1.py', '.github/workflows/autonomous-research.yml']
   schedule:
     - cron: '37 2 * * *'
 permissions:
@@ -16,6 +19,7 @@ jobs:
       DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
       DATABRICKS_HOST: https://dbc-9c4a24bf-9a4b.cloud.databricks.com
     steps:
+      - uses: actions/checkout@v4
       - name: Submit pinned Databricks notebook and verify completion
         shell: bash
         run: |
@@ -24,6 +28,7 @@ jobs:
           import json
           import os
           import time
+          from pathlib import Path
           from urllib.error import HTTPError, URLError
           from urllib.request import Request, urlopen
 
@@ -45,8 +50,18 @@ jobs:
               except URLError:
                   raise SystemExit("Databricks connection failed") from None
 
+          path = "databricks/autonomous_research_v1.py"
+          fingerprint = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+          # Re-running the same Actions run reattaches to its original Databricks run.
+          run_name = f"Rupaiyya autonomous research batch ({os.environ['GITHUB_RUN_ID']})"
+          active = api("runs/list?active_only=true&limit=100")
+          if active.get("has_more") or active.get("next_page_token"):
+              raise SystemExit("Cannot verify active Databricks research runs")
+          if any(row.get("run_name", "").startswith("Rupaiyya autonomous research batch")
+                 and row["run_name"] != run_name for row in active.get("runs", [])):
+              raise SystemExit("Another autonomous research run is still active")
           run = api("runs/submit", {
-              "run_name": f"Rupaiyya autonomous research batch ({sha[:12]})",
+              "run_name": run_name,
               "idempotency_token": hashlib.sha256(
                   f"{repository}:{os.environ['GITHUB_RUN_ID']}".encode()
               ).hexdigest(),
@@ -55,7 +70,8 @@ jobs:
               },
               "tasks": [{
                   "task_key": "mass_backtest", "timeout_seconds": 1800,
-                  "notebook_task": {"notebook_path": "databricks/autonomous_research_v1.py", "source": "GIT"},
+                  "notebook_task": {"notebook_path": path, "source": "GIT",
+                                    "base_parameters": {"experiment_source_sha256": fingerprint}},
               }],
           })
           run_id = run["run_id"]
