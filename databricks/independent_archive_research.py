@@ -1,5 +1,5 @@
 # Databricks notebook source
-"""Read-only mass backtest of hourly OHLCV hypotheses on the committed Quant V2 snapshot."""
+"""Read-only mass backtest of hourly OHLCV hypotheses on independent exchange archives."""
 import hashlib
 import re
 import json
@@ -11,8 +11,9 @@ from pyspark.sql import functions as F, Window
 START = time.monotonic()
 HOUR = 3_600_000
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
+from urllib.error import HTTPError
 from urllib.request import urlopen
 from zipfile import ZipFile
 import calendar
@@ -31,9 +32,11 @@ if not re.fullmatch(r"[0-9a-f]{64}", source_hash):
     raise RuntimeError("Missing notebook fingerprint")
 
 def fetch(job):
-    symbol, year, month = job
-    filename = f"{symbol}-1h-{year:04d}-{month:02d}.zip"
-    archive = f"https://data.binance.vision/data/futures/um/monthly/klines/{symbol}/1h/{filename}"
+    symbol, year, month, day = job
+    period = "daily" if day else "monthly"
+    stamp = f"{year:04d}-{month:02d}" + (f"-{day:02d}" if day else "")
+    filename = f"{symbol}-1h-{stamp}.zip"
+    archive = f"https://data.binance.vision/data/futures/um/{period}/klines/{symbol}/1h/{filename}"
     cache = CACHE / filename
     checksum = CACHE / (filename + ".sha256")
     if cache.is_file() and checksum.is_file():
@@ -46,8 +49,8 @@ def fetch(job):
     digest = hashlib.sha256(raw).hexdigest()
     if digest != expected:
         raise RuntimeError(f"Checksum mismatch: {filename}")
-    start = int(datetime(year, month, 1, tzinfo=timezone.utc).timestamp()) * 1000
-    hours = calendar.monthrange(year, month)[1] * 24
+    start = int(datetime(year, month, day or 1, tzinfo=timezone.utc).timestamp()) * 1000
+    hours = 24 if day else calendar.monthrange(year, month)[1] * 24
     records = []
     with ZipFile(BytesIO(raw)) as bundle:
         with bundle.open(filename.replace(".zip", ".csv")) as data:
@@ -74,9 +77,23 @@ now = datetime.now(timezone.utc)
 # End at the month before last to allow publication time.
 months = [(y, m) for y in range(START_YEAR, now.year + 1) for m in range(1, 13)
           if 12 * y + m < 12 * now.year + now.month - 1]
-jobs = [(symbol, year, month) for symbol in SYMBOLS for year, month in months]
+y, m = months[-1]
+tail = datetime(y + (m == 12), m % 12 + 1, 1, tzinfo=timezone.utc).date()
+days = [tail + timedelta(days=i) for i in range((now.date() - tail).days)]
+jobs = [(symbol, y, m, 0) for symbol in SYMBOLS for y, m in months]
+jobs += [(symbol, day.year, day.month, day.day) for symbol in SYMBOLS for day in days]
+
+def fetch_available(job):
+    try:
+        return fetch(job)
+    except HTTPError as exc:
+        symbol, y, m, day = job
+        if exc.code == 404 and day and (now.date() - datetime(y, m, day).date()).days <= 2:
+            return (f"{symbol}-{y:04d}-{m:02d}-{day:02d}", "NOT_PUBLISHED", [], 24)
+        raise
+
 with ThreadPoolExecutor(max_workers=8) as pool:
-    loaded = list(pool.map(fetch, jobs))
+    loaded = list(pool.map(fetch_available, jobs))
 inventory = [(name, sha) for name, sha, _, _ in loaded]
 snapshot = hashlib.sha256(json.dumps(inventory).encode()).hexdigest()
 fingerprint = hashlib.sha256((snapshot + source_hash).encode()).hexdigest()
@@ -91,12 +108,12 @@ bars = spark.createDataFrame(records, "market_id STRING, ts_ms LONG, open DOUBLE
 coverage = bars.agg(F.min("ts_ms").alias("first"), F.max("ts_ms").alias("last"),
                     F.count("*").alias("rows"), F.countDistinct("market_id").alias("markets")).first()
 if (coverage.rows, coverage.markets) != (len(records), len(SYMBOLS)):
-    raise RuntimeError("Snapshot does not match the committed manifest")
+    raise RuntimeError("Independent snapshot count mismatch")
 if not 0 < coverage.first < coverage.last:
     raise RuntimeError("Invalid snapshot time range")
 venue = F.split("market_id", r"\|")[0]
 bars = bars.withColumn("venue", venue).withColumn("market_type", F.split("market_id", r"\|")[1]).withColumn(
-    "cohort", F.when(F.col("venue") == "binance_legacy", "LEGACY").otherwise("OTHER_VENUES")
+    "cohort", F.lit("BINANCE_ARCHIVE")
 ).where(~((F.col("venue") == "kucoin") & (F.col("market_type") == "perp")))
 # Split each history cohort independently because recent venues have shorter histories.
 periods = bars.groupBy("cohort", "market_type").agg(
