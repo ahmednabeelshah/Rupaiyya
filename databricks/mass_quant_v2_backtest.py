@@ -29,7 +29,16 @@ if (coverage.rows, coverage.markets) != (receipt["rows"], receipt["markets"]):
     raise RuntimeError("Snapshot does not match the committed manifest")
 if not 0 < coverage.first < coverage.last:
     raise RuntimeError("Invalid snapshot time range")
-cuts = [int(coverage.first + fraction * (coverage.last - coverage.first)) for fraction in (.60, .80)]
+venue = F.split("market_id", r"\|")[0]
+bars = bars.withColumn("venue", venue).withColumn("market_type", F.split("market_id", r"\|")[1]).withColumn(
+    "cohort", F.when(F.col("venue") == "binance_legacy", "LEGACY").otherwise("OTHER_VENUES")
+).where(~((F.col("venue") == "kucoin") & (F.col("market_type") == "perp")))
+# Split each history cohort independently because recent venues have shorter histories.
+periods = bars.groupBy("cohort", "market_type").agg(
+    F.min("ts_ms").alias("first"), F.max("ts_ms").alias("last")
+).withColumn("cut_a", (F.col("first") + .60 * (F.col("last") - F.col("first"))).cast("long")).withColumn(
+    "cut_b", (F.col("first") + .80 * (F.col("last") - F.col("first"))).cast("long")
+)
 
 w = Window.partitionBy("market_id").orderBy("ts_ms")
 prior = w.rowsBetween(-24, -1)
@@ -49,10 +58,10 @@ grid = bars.select(
     (F.pmod(F.col("ts_ms"), F.lit(HOLD * HOUR)) == 0) &
     (F.col("entry") > 0) & (F.col("exit") > 0)
 )
-grid = grid.withColumn(
-    "split", F.when(F.col("exit_ms") + HOUR <= cuts[0], "IS")
-    .when((F.col("ts_ms") >= cuts[0]) & (F.col("exit_ms") + HOUR <= cuts[1]), "VALIDATION")
-    .when(F.col("ts_ms") >= cuts[1], "HISTORICAL_OOS")
+grid = grid.join(F.broadcast(periods), ["cohort", "market_type"]).withColumn(
+    "split", F.when(F.col("exit_ms") + HOUR <= F.col("cut_a"), "IS")
+    .when((F.col("ts_ms") >= F.col("cut_a")) & (F.col("exit_ms") + HOUR <= F.col("cut_b")), "VALIDATION")
+    .when(F.col("ts_ms") >= F.col("cut_b"), "HISTORICAL_OOS")
 ).where(F.col("split").isNotNull())
 
 def direction(long, short):
@@ -60,28 +69,27 @@ def direction(long, short):
 
 above = F.col("close") > F.col("prior_high")
 below = F.col("close") < F.col("prior_low")
-volume = (F.col("prior_volume") > 0) & (F.col("volume") >= 1.5 * F.col("prior_volume"))
 std = F.col("prior_std") > 0
-low = F.col("close") < F.col("prior_mean") - 2 * F.col("prior_std")
-high = F.col("close") > F.col("prior_mean") + 2 * F.col("prior_std")
-rules = [
-    ("BREAKOUT_24", direction(above, below)),
-    ("VOLUME_BREAKOUT_24", direction(above & volume, below & volume)),
-    ("MEAN_REVERSION_24", direction(low & std, high & std)),
-]
+rules = []
+for multiplier in (1.0, 1.25, 1.5, 1.75, 2.0, 2.5):
+    volume_ok = (F.col("prior_volume") > 0) & (F.col("volume") >= multiplier * F.col("prior_volume"))
+    rules.append((f"VOLUME_BREAKOUT_24_{multiplier:g}", direction(above & volume_ok, below & volume_ok)))
+for width in (1.0, 1.5, 2.0, 2.5, 3.0):
+    lower = F.col("close") < F.col("prior_mean") - width * F.col("prior_std")
+    upper = F.col("close") > F.col("prior_mean") + width * F.col("prior_std")
+    rules.append((f"MEAN_REVERSION_24_{width:g}", direction(lower & std, upper & std)))
+rules.append(("BREAKOUT_24", direction(above, below)))
 signals = grid.select(
-    "market_id", "split", "entry", "exit",
+    "market_id", "cohort", "market_type", "split", "entry", "exit",
     F.explode(F.array(*[F.struct(F.lit(name).alias("rule"), side.alias("side"))
                         for name, side in rules])).alias("rule_signal"),
-).select("*", "rule_signal.*").where(F.col("side") != 0)
+).select("*", "rule_signal.*").where((F.col("side") != 0) & ((F.col("market_type") != "spot") | (F.col("side") > 0)))
 returns = signals.withColumn("gross", F.col("side") * (F.col("exit") / F.col("entry") - 1)).select(
-    "market_id", "split", "rule", F.explode(F.array(
+    "market_id", "cohort", "market_type", "split", "rule", F.explode(F.array(
         F.struct(F.lit("BASE").alias("cost_case"), (F.col("gross") - .0021).alias("net")),
         F.struct(F.lit("STRESS").alias("cost_case"), (F.col("gross") - .0042).alias("net")),
     )).alias("scenario"),
-).select("*", "scenario.*").withColumn("venue", F.split("market_id", r"\|")[0]).withColumn(
-    "market_type", F.split("market_id", r"\|")[1]
-).withColumn("cohort", F.when(F.col("venue") == "binance_legacy", "LEGACY").otherwise("OTHER_VENUES"))
+).select("*", "scenario.*")
 
 def metrics(groups):
     return returns.groupBy(*groups).agg(
@@ -95,12 +103,36 @@ def metrics(groups):
 summary = [row.asDict() for row in metrics(["cohort", "market_type", "split", "rule", "cost_case"]).collect()]
 if not summary:
     raise RuntimeError("No eligible signals in the committed snapshot")
+grouped = {}
+for row in summary:
+    if row["cost_case"] == "STRESS":
+        key = (row["cohort"], row["market_type"], row["rule"])
+        grouped.setdefault(key, {})[row["split"]] = row
+
+def development_pass(row):
+    return (row is not None and row["trades"] >= 100 and row["markets"] >= 10
+            and row["mean_net_return"] > 0 and (row["profit_factor"] or 0) > 1.35)
+
+# Rank solely on the weaker of IS and validation PF, then inspect the held-back historical slice.
+candidates = []
+for (cohort, market_type, rule), periods_by_name in grouped.items():
+    dev = [periods_by_name.get(name) for name in ("IS", "VALIDATION")]
+    if all(development_pass(row) for row in dev):
+        historical = periods_by_name.get("HISTORICAL_OOS")
+        candidates.append({
+            "cohort": cohort, "market_type": market_type, "rule": rule,
+            "development_min_pf": min(row["profit_factor"] for row in dev),
+            "historical_stress": historical,
+            "historical_screen_passed": development_pass(historical),
+        })
+candidates.sort(key=lambda row: (-row["development_min_pf"], row["rule"]))
 report = json.dumps({
     "snapshot_rows": coverage.rows, "snapshot_markets": coverage.markets,
-    "first_ms": coverage.first, "last_ms": coverage.last, "split_cutoffs_ms": cuts,
+    "first_ms": coverage.first, "last_ms": coverage.last, "split_cutoffs_ms": [row.asDict() for row in periods.collect()],
     "entry": "next hourly open", "exit": "12th hourly bar close",
     "validation_scope": "Hourly OHLCV research. Historical OOS is previously exposed. Portfolio drawdown, funding and OKX 5m taker-flow parity are unverified.",
-    "seconds": round(time.monotonic() - START, 2), "summary": summary,
+    "seconds": round(time.monotonic() - START, 2), "rules_tested": len(rules),
+    "development_candidates": candidates, "summary": summary,
 }, allow_nan=False)
 print("FINAL", report)
 dbutils.notebook.exit(report)
