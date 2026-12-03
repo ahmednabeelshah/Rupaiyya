@@ -1,6 +1,7 @@
 """Probe whether OKX supplies exact, contiguous closed five-minute taker flow."""
 import json
 import math
+import os
 import statistics
 import time
 
@@ -52,7 +53,17 @@ def main():
                                   else {"status": "PROVIDER_ERROR", "code": data.get("code")})
             except (requests.RequestException, ValueError, TypeError, KeyError) as exc:
                 result[symbol] = {"status": "ERROR", "type": type(exc).__name__}
-    print("TAKER_FLOW_PROBE", json.dumps({"bar_open_ms": latest, "markets": result}, allow_nan=False))
+    evidence = {"bar_open_ms": latest, "markets": result, "mode": "SHADOW_ONLY"}
+    if os.environ.get("FIREBASE_SA_JSON"):
+        import firebase_admin
+        from firebase_admin import credentials, firestore
+
+        app = firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["FIREBASE_SA_JSON"])))
+        try:
+            firestore.client(app=app).collection("okx_5m_shadow_features").document(str(latest)).set(evidence)
+        finally:
+            firebase_admin.delete_app(app)
+    print("TAKER_FLOW_PROBE", json.dumps(evidence, allow_nan=False))
 
 
 if __name__ == "__main__":
