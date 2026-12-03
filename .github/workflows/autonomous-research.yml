@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths: ['databricks/autonomous_research_v1.py', '.github/workflows/autonomous-research.yml']
   schedule:
-    - cron: '37 2 * * *'
+    - cron: '17 * * * *'
 permissions:
   contents: read
 concurrency:
