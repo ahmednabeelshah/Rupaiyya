@@ -99,6 +99,13 @@ jobs:
                       if report.get("status") not in {"BATCH_COMPLETE", "ALL_BATCHES_COMPLETE"}:
                           raise SystemExit("Unexpected batch status")
                       break
+                  task = next((t for t in snapshot.get("tasks", []) if t.get("task_key") == "mass_backtest"), None)
+                  if task:
+                      failed = api(f'runs/get-output?run_id={task["run_id"]}')
+                      detail = str(failed.get("error", ""))
+                      for marker in ("HTTP Error 404", "HTTP Error 403", "HTTP Error 451", "timed out", "Missing, duplicate, or off-grid candles", "Invalid OHLCV", "Checksum mismatch", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED"):
+                          if marker in detail:
+                              print(f"ARCHIVE_FAILURE: {marker}", flush=True)
                   raise SystemExit(f'Databricks result: {state.get("result_state") or lifecycle}')
               time.sleep(20)
           else:
