@@ -7,7 +7,7 @@ VERSION = "composite_shadow_v1"
 HOUR = 3600
 MAX_AGE = 900
 MIN_VENUES = 3
-VENUES = {"OKX":"okx","BITGET":"bitget","MEXC":"mexc","GATE":"gate","KUCOIN":"kucoinfutures"}
+VENUES = {"OKX":"okx","BITGET":"bitget","MEXC":"mexc","GATE":"gate","KUCOIN":"kucoinfutures", "BINANCE":"binanceusdm", "BYBIT":"bybit"}
 HORIZONS = (1, 12, 24)
 ENTRY_COST = .00045
 EXIT_COST = .00165
@@ -172,6 +172,9 @@ def main():
         health.set({"status":"STALE_CATALOGUE","last_attempt_at":now,"version":VERSION},merge=True)
         raise RuntimeError("Catalogue unavailable or stale")
     data=json.loads(cat["json"])
+    if data.get("fresh") is not True:
+        health.set({"status":"STALE_CATALOGUE","last_attempt_at":now,"version":VERSION},merge=True)
+        raise RuntimeError("Market catalogue marked stale")
     assets=defaultdict(dict); eligible={}
     for row in data.get("markets",[]):
         v=row.get("exchange"); coin=row.get("canonical_asset")
@@ -181,6 +184,8 @@ def main():
         old=eligible.setdefault(coin,{}).get(v)
         if old is None or float(row.get("volume_24h") or 0)>float(old.get("volume_24h") or 0): eligible[coin][v]=row
     coins=[c for c in sorted(eligible) if len(eligible[c])>=MIN_VENUES]
+    active_venues = sorted({v for c in coins for v in eligible[c]})
+    print("VERIFIED_VENUES", json.dumps(active_venues), flush=True)
     for c in coins:
         for v,r in eligible[c].items(): assets[v][c]=r
     if not coins: raise RuntimeError("No coins with three verified venues")
