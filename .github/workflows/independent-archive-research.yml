@@ -1,9 +1,9 @@
-name: Independent candle database and research
+name: Independent candle refresh
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['databricks/refresh_hourly_candles.py', 'databricks/full_market_research.py', '.github/workflows/independent-archive-research.yml']
+    paths: ["databricks/refresh_hourly_candles.py"]
   schedule:
     - cron: '2,17,32,47 * * * *'
 permissions:
@@ -50,14 +50,14 @@ jobs:
               except URLError:
                   raise SystemExit("Databricks connection failed") from None
 
-          path = "databricks/full_market_research.py"
+          path = "databricks/refresh_hourly_candles.py"
           fingerprint = hashlib.sha256(Path(path).read_bytes()).hexdigest()
           # Re-running the same Actions run reattaches to its original Databricks run.
-          run_name = f"Rupaiyya autonomous research batch ({os.environ['GITHUB_RUN_ID']})"
+          run_name = f"Rupaiyya candle refresh ({os.environ['GITHUB_RUN_ID']})"
           active = api("runs/list?active_only=true&limit=25")
           if active.get("has_more") or active.get("next_page_token"):
               raise SystemExit("Cannot verify active Databricks research runs")
-          if any(row.get("run_name", "").startswith("Rupaiyya autonomous research batch")
+          if any(row.get("run_name", "").startswith("Rupaiyya candle refresh")
                  and row["run_name"] != run_name for row in active.get("runs", [])):
               raise SystemExit("Another autonomous research run is still active")
           run = api("runs/submit", {
@@ -69,13 +69,8 @@ jobs:
                   "git_url": f"https://github.com/{repository}", "git_provider": "gitHub", "git_commit": sha,
               },
               "tasks": [{
-                      "task_key": "refresh_candles", "timeout_seconds": 1800,
-                      "notebook_task": {"notebook_path": "databricks/refresh_hourly_candles.py", "source": "GIT"},
-                  }, {
-                  "task_key": "mass_backtest", "timeout_seconds": 1800,
-                      "depends_on": [{"task_key": "refresh_candles"}],
-                  "notebook_task": {"notebook_path": path, "source": "GIT",
-                                    "base_parameters": {"experiment_source_sha256": fingerprint}},
+                  "task_key": "refresh_candles", "timeout_seconds": 1800,
+                  "notebook_task": {"notebook_path": path, "source": "GIT"},
               }],
           })
           run_id = run["run_id"]
@@ -88,27 +83,22 @@ jobs:
               if lifecycle in {"TERMINATED", "SKIPPED", "INTERNAL_ERROR"}:
                   print(f'Databricks run: {snapshot.get("run_page_url", run_id)}', flush=True)
                   if state.get("result_state") == "SUCCESS":
-                      task = next(t for t in snapshot["tasks"] if t["task_key"] == "mass_backtest")
-                      refresh = next(t for t in snapshot["tasks"] if t["task_key"] == "refresh_candles")
-                      refresh_output = api(f'runs/get-output?run_id={refresh["run_id"]}')["notebook_output"]
-                      print("CANDLE_REFRESH_RESULT", refresh_output["result"], flush=True)
+                      task = next(t for t in snapshot["tasks"] if t["task_key"] == "refresh_candles")
                       result = api(f'runs/get-output?run_id={task["run_id"]}')["notebook_output"]
                       report = json.loads(result["result"])
                       if report.get("research_only") is not True:
                           raise SystemExit("Unexpected research response")
-                      print("RESEARCH_BATCH_RESULT", json.dumps({
-                          "status": report.get("status"),
-                          "batch": report.get("batch"),
-                          "rules_tested": report.get("rules_tested"),
-                          "development_candidates": report.get("development_candidates"),
-                          "snapshot_rows": report.get("snapshot_rows"),
-                          "snapshot_markets": report.get("snapshot_markets"),
-                          "files_pending": report.get("files_pending"),
-                          "last_ms": report.get("last_ms"),
-                          "missing_hours": report.get("missing_hours"),
-                      }), flush=True)
-                      if report.get("status") not in {"BATCH_COMPLETE", "ALL_BATCHES_COMPLETE", "BACKFILL_PENDING"}:
-                          raise SystemExit("Unexpected batch status")
+                      fields = ("status", "batch_number", "batch", "rules_tested", "snapshot_markets",
+                                "snapshot_rows", "development_candidates", "files_pending", "files_added",
+                                "archive_errors", "error_examples")
+                      print("DATABRICKS_RESULT", json.dumps({key: report[key] for key in fields if key in report}),
+                            flush=True)
+                      with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                          for key in fields:
+                              if key in report:
+                                  summary.write(f"- **{key}** {report[key]}\n")
+                      if report.get("status") not in {"CANDLES_REFRESHED"}:
+                          raise SystemExit("Unexpected notebook status")
                       break
                   task = next((t for t in snapshot.get("tasks", []) if t.get("task_key") == "mass_backtest"), None)
                   if task:
