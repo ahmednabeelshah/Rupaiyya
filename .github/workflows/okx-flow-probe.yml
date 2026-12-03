@@ -1,10 +1,13 @@
 name: OKX flow validation
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * *'
   push:
     branches: [main]
     paths:
       - okx_taker_flow_probe.py
+      - okx_forward_report.py
       - .github/workflows/okx-flow-probe.yml
 permissions:
   contents: read
@@ -21,3 +24,7 @@ jobs:
       - run: python okx_taker_flow_probe.py
         env:
           FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
+      - name: Report forward shadow results
+        env:
+          FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
+        run: python okx_forward_report.py
