@@ -1,0 +1,106 @@
+name: Autonomous research batch
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['databricks/autonomous_research_v1.py', '.github/workflows/autonomous-research.yml']
+  schedule:
+    - cron: '37 2 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: databricks-mass-backtest
+  cancel-in-progress: false
+jobs:
+  submit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+      DATABRICKS_HOST: https://dbc-9c4a24bf-9a4b.cloud.databricks.com
+    steps:
+      - uses: actions/checkout@v4
+      - name: Submit pinned Databricks notebook and verify completion
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import time
+          from pathlib import Path
+          from urllib.error import HTTPError, URLError
+          from urllib.request import Request, urlopen
+
+          token = os.environ.get("DATABRICKS_TOKEN")
+          if not token:
+              raise SystemExit("Configure the DATABRICKS_TOKEN Actions secret to enable this workflow.")
+          host = os.environ["DATABRICKS_HOST"]
+          sha = os.environ["GITHUB_SHA"]
+          repository = os.environ["GITHUB_REPOSITORY"]
+
+          def api(path, payload=None):
+              body = json.dumps(payload).encode() if payload is not None else None
+              headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+              try:
+                  with urlopen(Request(host + "/api/2.2/jobs/" + path, data=body, headers=headers), timeout=30) as response:
+                      return json.load(response)
+              except HTTPError as exc:
+                  raise SystemExit(f"Databricks {path.split('?')[0]} returned HTTP {exc.code}") from None
+              except URLError:
+                  raise SystemExit("Databricks connection failed") from None
+
+          path = "databricks/autonomous_research_v1.py"
+          fingerprint = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+          # Re-running the same Actions run reattaches to its original Databricks run.
+          run_name = f"Rupaiyya autonomous research batch ({os.environ['GITHUB_RUN_ID']})"
+          active = api("runs/list?active_only=true&limit=100")
+          if active.get("has_more") or active.get("next_page_token"):
+              raise SystemExit("Cannot verify active Databricks research runs")
+          if any(row.get("run_name", "").startswith("Rupaiyya autonomous research batch")
+                 and row["run_name"] != run_name for row in active.get("runs", [])):
+              raise SystemExit("Another autonomous research run is still active")
+          run = api("runs/submit", {
+              "run_name": run_name,
+              "idempotency_token": hashlib.sha256(
+                  f"{repository}:{os.environ['GITHUB_RUN_ID']}".encode()
+              ).hexdigest(),
+              "git_source": {
+                  "git_url": f"https://github.com/{repository}", "git_provider": "gitHub", "git_commit": sha,
+              },
+              "tasks": [{
+                  "task_key": "mass_backtest", "timeout_seconds": 1800,
+                  "notebook_task": {"notebook_path": path, "source": "GIT",
+                                    "base_parameters": {"experiment_source_sha256": fingerprint}},
+              }],
+          })
+          run_id = run["run_id"]
+          print(f"Submitted Databricks run {run_id} for {sha}", flush=True)
+          deadline = time.monotonic() + 40 * 60
+          while time.monotonic() < deadline:
+              snapshot = api(f"runs/get?run_id={run_id}")
+              state = snapshot.get("state", {})
+              lifecycle = state.get("life_cycle_state")
+              if lifecycle in {"TERMINATED", "SKIPPED", "INTERNAL_ERROR"}:
+                  print(f'Databricks run: {snapshot.get("run_page_url", run_id)}', flush=True)
+                  if state.get("result_state") == "SUCCESS":
+                      task = next(t for t in snapshot["tasks"] if t["task_key"] == "mass_backtest")
+                      result = api(f'runs/get-output?run_id={task["run_id"]}')["notebook_output"]
+                      report = json.loads(result["result"])
+                      if report.get("research_only") is not True:
+                          raise SystemExit("Unexpected research response")
+                      print("RESEARCH_BATCH_RESULT", json.dumps({
+                          "status": report.get("status"),
+                          "batch": report.get("batch"),
+                          "rules_tested": report.get("rules_tested"),
+                          "development_candidates": report.get("development_candidates"),
+                          "snapshot_rows": report.get("snapshot_rows"),
+                      }), flush=True)
+                      if report.get("status") not in {"BATCH_COMPLETE", "ALL_BATCHES_COMPLETE"}:
+                          raise SystemExit("Unexpected batch status")
+                      break
+                  raise SystemExit(f'Databricks result: {state.get("result_state") or lifecycle}')
+              time.sleep(20)
+          else:
+              raise SystemExit(f"Timed out monitoring Databricks run {run_id}. Check that run before resubmitting.")
+          PY
