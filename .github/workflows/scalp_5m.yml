@@ -25,6 +25,7 @@ jobs:
     uses: ./.github/workflows/news_refresh.yml
     secrets: inherit
   run-scanner:
+    needs: public_market_refresh
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
@@ -34,12 +35,10 @@ jobs:
           python-version: "3.11"
           cache: "pip"
       - run: pip install -r requirements.txt
-      - name: Execute 5m Scanner
+      - name: Publish common reference prices
         env:
           FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python scanner_5m.py
+        run: python common_price_backend.py
 
       - name: Monthly Keep-Alive Commit
         if: always()
