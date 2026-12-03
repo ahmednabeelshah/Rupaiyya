@@ -121,6 +121,40 @@ def self_test():
     assert label("B",decision,x,12) is None
     print("SELF_TEST_PASS",flush=True)
 
+def publish_app_paper_feed(db, latest, records=None):
+    """Separate read-only app feed of experimental candidates, never production signals."""
+    now=int(time.time())
+    if now>=latest+2*HOUR: raise RuntimeError("Paper feed closed hour expired")
+    if records is None:
+        from google.cloud.firestore_v1.base_query import FieldFilter
+        docs=db.collection("paper_composite_decisions").where(filter=FieldFilter("signal_bar_open","==",latest)).stream()
+        records={d["coin"]:d for snap in docs if (d:=snap.to_dict()).get("version")==VERSION and d.get("mode")=="PAPER_RESEARCH"}
+    rows=[]
+    for coin,d in sorted(records.items()):
+        side=d.get("candidate_side")
+        if side not in ("LONG","SHORT"):continue
+        if d.get("mode")!="PAPER_RESEARCH" or d.get("status")!="PAPER_UNVALIDATED" or d.get("signal_bar_open")!=latest:raise RuntimeError("Invalid decision provenance")
+        if d.get("venue_count",0)<MIN_VENUES or len(d.get("venues",{}))<MIN_VENUES:raise RuntimeError("Candidate quorum failed")
+        if not finite(d.get("reference_price")) or d["reference_price"]<=0 or not finite(d.get("score")):raise RuntimeError("Invalid candidate price/score")
+        rows.append({"id":f"{VERSION}_{latest}_{coin}","coin":coin,"pair":f"{coin}/USDT","market_type":"FUTURES","candidate_side":side,"reference_price":d["reference_price"],"score":d["score"],"venue_count":d["venue_count"],"venues":sorted(d["venues"]),"signal_bar_open":latest,"decision_at":latest+HOUR,"expires_at":latest+2*HOUR,"mode":"PAPER_RESEARCH","status":"PAPER_UNVALIDATED","eligible":False,"execution_allowed":False,"source":"MULTI_EXCHANGE_COMPOSITE"})
+    payload={"schema_version":1,"mode":"PAPER_RESEARCH","status":"PAPER_UNVALIDATED","execution_allowed":False,"updated_at":now,"completed_bar":latest,"expires_at":latest+2*HOUR,"candidate_count":len(rows),"covered_coins":len(records),"candidates":rows}
+    # Existing public app_state single-document schema; page large future universes.
+    raw=json.dumps(payload,separators=(",",":"),allow_nan=False)
+    if len(raw.encode())>600000:
+        page_ids=[]
+        for first in range(0,len(rows),500):
+            page_id=f"composite_paper_signals_{latest}_{first//500}"
+            page={"mode":"PAPER_RESEARCH","completed_bar":latest,"candidates":rows[first:first+500]}
+            page_raw=json.dumps(page,separators=(",",":"),allow_nan=False)
+            if len(page_raw.encode())>800000:raise RuntimeError("Paper page too large")
+            db.collection("app_state").document(page_id).set({"json":page_raw,"updated_at":now,"completed_bar":latest})
+            page_ids.append(page_id)
+        payload["candidates"]=[];payload["page_ids"]=page_ids
+        raw=json.dumps(payload,separators=(",",":"),allow_nan=False)
+    db.collection("app_state").document("composite_paper_signals").set({"json":raw,"updated_at":now,"completed_bar":latest,"candidate_count":len(rows),"mode":"PAPER_RESEARCH"})
+    print("APP_PAPER_FEED",json.dumps({"candidates":len(rows),"bar":latest,"mode":"PAPER_RESEARCH","production_writes":0}),flush=True)
+    return payload
+
 def main():
     self_test()
     import firebase_admin
@@ -131,6 +165,7 @@ def main():
     health=db.collection("app_state").document("composite_scanner_health")
     prior=health.get().to_dict() or {}
     if prior.get("completed_bar")==latest and prior.get("status")=="PAPER_READY":
+        publish_app_paper_feed(db,latest)
         print("Already completed closed hour",latest,flush=True); return
     cat=db.collection("app_state").document("catalogue").get().to_dict() or {}
     if not 0<=now-float(cat.get("updated_at",0))<=MAX_AGE:
@@ -145,7 +180,7 @@ def main():
         if not finite(row.get("quote_received_at")) or not 0<=now-float(row["quote_received_at"])/1000<=MAX_AGE: continue
         old=eligible.setdefault(coin,{}).get(v)
         if old is None or float(row.get("volume_24h") or 0)>float(old.get("volume_24h") or 0): eligible[coin][v]=row
-    coins=[c for c in sorted(eligible) if len(eligible[c])>=MIN_VENUES][:MAX_COINS]
+    coins=[c for c in sorted(eligible) if len(eligible[c])>=MIN_VENUES]
     for c in coins:
         for v,r in eligible[c].items(): assets[v][c]=r
     if not coins: raise RuntimeError("No coins with three verified venues")
@@ -193,6 +228,7 @@ def main():
              "candidate_count":sum(d["candidate_side"]!="NONE" for d in records.values()),
              "outcome_labels":label_count,"venue_counts":counts,"live_deployments":0}
     health.set(summary,merge=True)
+    publish_app_paper_feed(db,latest,records)
     print("FINAL",json.dumps(summary),flush=True)
 
 if __name__=="__main__":
