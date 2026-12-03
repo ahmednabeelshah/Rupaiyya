@@ -5,10 +5,9 @@ import os
 import time
 from collections import Counter
 
-from okx_taker_flow_probe import BAR_MS, HOLD_BARS, VERSION
+from okx_taker_flow_probe import BAR_MS, HOLD_BARS, MARKETS, VERSION
 
 DAY_MS = 86_400_000
-MARKETS = ("BTC-USDT-SWAP", "ETH-USDT-SWAP", "SOL-USDT-SWAP")
 
 
 def summarize(decisions, outcomes, now_ms):
