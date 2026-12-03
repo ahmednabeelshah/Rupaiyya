@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths: ['databricks/independent_archive_research.py', '.github/workflows/independent-archive-research.yml']
   schedule:
-    - cron: '17 3 4 * *'
+    - cron: '17 3 * * *'
 permissions:
   contents: read
 concurrency:
@@ -95,6 +95,8 @@ jobs:
                           "rules_tested": report.get("rules_tested"),
                           "development_candidates": report.get("development_candidates"),
                           "snapshot_rows": report.get("snapshot_rows"),
+                          "last_ms": report.get("last_ms"),
+                          "missing_hours": report.get("missing_hours"),
                       }), flush=True)
                       if report.get("status") not in {"BATCH_COMPLETE", "ALL_BATCHES_COMPLETE"}:
                           raise SystemExit("Unexpected batch status")
