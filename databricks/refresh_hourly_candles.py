@@ -4,7 +4,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 from io import BytesIO
-from urllib.parse import urlencode
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import urlopen
 from xml.etree import ElementTree
 from zipfile import ZipFile
@@ -12,11 +13,16 @@ import csv
 import json
 import math
 import re
+import random
+import time
 
 from delta.tables import DeltaTable
 from pyspark.sql import functions as F
 
-BUCKET = "https://s3-ap-northeast-1.amazonaws.com/data.binance.vision"
+BUCKETS = (
+    "https://s3-ap-northeast-1.amazonaws.com/data.binance.vision",
+    "https://s3.ap-northeast-1.amazonaws.com/data.binance.vision",
+)
 DOWNLOAD = "https://data.binance.vision/"
 VOLUME = "/Volumes/workspace/default/rupaiyya"
 CANDLES = "workspace.default.rupaiyya_hourly_candles"
@@ -28,14 +34,32 @@ HOUR = 3600000
 SOURCES = {"spot": "data/spot", "usd_m": "data/futures/um", "coin_m": "data/futures/cm"}
 SCHEMA = "market_id STRING, ts_ms LONG, open DOUBLE, high DOUBLE, low DOUBLE, close DOUBLE, volume DOUBLE"
 
+def fetch_bytes(urls, operation):
+    retryable = {408, 429, 500, 502, 503, 504}
+    for attempt in range(3):
+        for url in urls:
+            try:
+                with urlopen(url, timeout=20) as response:
+                    return response.read()
+            except HTTPError as exc:
+                if exc.code not in retryable:
+                    raise RuntimeError(f"{operation} at {urlsplit(url).hostname}: HTTP {exc.code}") from exc
+                error = f"HTTP {exc.code}"
+            except (URLError, TimeoutError, ConnectionError) as exc:
+                error = str(exc)
+        if attempt < 2:
+            time.sleep(2**attempt + random.random())
+    raise RuntimeError(f"{operation} at {urlsplit(url).hostname}: {error}")
+
+
 def listing(prefix, folders=False):
     params = {"list-type": "2", "prefix": prefix}
     if folders:
         params["delimiter"] = "/"
     path = "{*}CommonPrefixes/{*}Prefix" if folders else "{*}Contents/{*}Key"
     while True:
-        with urlopen(BUCKET + "?" + urlencode(params), timeout=30) as response:
-            root = ElementTree.parse(response).getroot()
+        urls = [bucket + "?" + urlencode(params) for bucket in BUCKETS]
+        root = ElementTree.fromstring(fetch_bytes(urls, f"Listing archive prefix {prefix}"))
         yield from (item.text for item in root.findall(path))
         if root.findtext("{*}IsTruncated") != "true":
             break
@@ -88,10 +112,9 @@ def archives(market):
 
 def download(job):
     key, market_id, day, period = job
-    with urlopen(DOWNLOAD + key + ".CHECKSUM", timeout=30) as response:
-        expected = response.read().decode().split()[0].lower()
-    with urlopen(DOWNLOAD + key, timeout=30) as response:
-        payload = response.read()
+    url = DOWNLOAD + quote(key)
+    expected = fetch_bytes([url + ".CHECKSUM"], f"Fetching checksum for {key}").decode().split()[0].lower()
+    payload = fetch_bytes([url], f"Downloading archive {key}")
     if sha256(payload).hexdigest() != expected:
         raise RuntimeError(f"Checksum mismatch: {key}")
     start = int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp()) * 1000
@@ -128,7 +151,7 @@ try:
 except FileNotFoundError:
     inventory = {}
 if inventory.get("as_of") != TODAY.isoformat():
-    with ThreadPoolExecutor(max_workers=20) as pool:
+    with ThreadPoolExecutor(max_workers=8) as pool:
         markets = [item for records in pool.map(lambda pair: market_inventory(*pair), SOURCES.items())
                    for item in records]
         jobs = [item for records in pool.map(archives, markets) for item in records]
@@ -148,7 +171,7 @@ pending.sort(key=lambda job: (job[3] != "daily", job[2], job[1]))
 failures = []
 processed = 0
 session_started = datetime.now(timezone.utc)
-with ThreadPoolExecutor(max_workers=16) as pool:
+with ThreadPoolExecutor(max_workers=8) as pool:
     for offset in range(0, min(len(pending), 4096), 256):
         if (datetime.now(timezone.utc) - session_started).total_seconds() > 720:
             break
