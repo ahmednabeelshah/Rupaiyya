@@ -48,21 +48,73 @@ def send_telegram(text: str):
     except Exception as e:
         print(f"Telegram warn: {type(e).__name__}")
 
-def push_fcm_signal(sig_id: str, sym: str, side: str, entry: float):
-    try:
-        msg = messaging.Message(
-            notification=messaging.Notification(
-                title=f"{side} {sym} (5m Scalp)",
-                body=f"Entry {entry} • Tap to review levels",
-            ),
-            data={"signal_id": sig_id, "symbol": sym, "side": side},
-            topic="signals",
-        )
-        messaging.send(msg)
-    except Exception as e:
-        print(f"FCM warn: {e}")
+def _signal_push_data(sig_id, d, latest=None, quote_at=None, update=False):
+    import math
+    def positive(*keys):
+        for k in keys:
+            try:
+                n=float(d.get(k))
+                if n>0 and math.isfinite(n):return n
+            except (TypeError,ValueError):pass
+        return None
+    symbol=str(d.get("symbol","")).upper()
+    side=str(d.get("side","")).upper()
+    levels=[positive("entry_price","entry"),positive("stop_loss","sl"),positive("tp1_price","tp1"),positive("tp2_price","tp2")]
+    if not symbol or side not in ("LONG","SHORT") or any(x is None for x in levels):return None
+    entry,sl,tp1,tp2=levels
+    if not (sl<entry<tp1<=tp2 if side=="LONG" else sl>entry>tp1>=tp2):return None
+    result={"type":"SIGNAL_PRICE_UPDATE" if update else "NEW_SIGNAL","signal_id":sig_id,
+            "symbol":symbol,"side":side,"market_type":str(d.get("market_type") or "FUTURES"),
+            "entry":str(entry),"sl":str(sl),"tp1":str(tp1),"tp2":str(tp2)}
+    def epoch(v):
+        try:
+            if hasattr(v,"timestamp"):return int(v.timestamp()*1000)
+            n=int(v);return n*1000 if n<1000000000000 else n
+        except (ValueError,TypeError):return None
+    expires=epoch(d.get("expires_at"))
+    created=epoch(d.get("created_at"))
+    if expires is None and created is not None:
+        try:expires=created+int(d.get("ttl_seconds") or 0)*1000
+        except (TypeError,ValueError):pass
+    if expires is not None:
+        if expires<=int(time.time()*1000):return None
+        result["expires_at_ms"]=str(expires)
+    if latest is not None and quote_at is not None:
+        try:
+            if float(latest)>0 and math.isfinite(float(latest)):
+                result["current_price"]=str(latest);result["quote_at"]=str(quote_at)
+        except (ValueError,TypeError):pass
+    return result
 
-# 2. Auto-Close Open Signals (Handles both S01..S30 and 5m Scalp schemas) & Mirror to User Trades
+def push_fcm_signal(sig_id: str, sym: str, side: str, entry: float, sl: float, tp1: float, tp2: float, ttl: int):
+    try:
+        d={"symbol":sym,"side":side,"entry":entry,"sl":sl,"tp1":tp1,"tp2":tp2,
+           "market_type":"FUTURES","created_at":int(time.time()*1000),"ttl_seconds":ttl}
+        price=None; at=None
+        try:
+            q=requests.get(f"{BINANCE_FAPI}/fapi/v1/ticker/price",params={"symbol":sym},timeout=5)
+            if q.status_code==200:
+                price=q.json().get("price"); at=int(time.time()*1000)
+        except Exception:pass
+        data=_signal_push_data(sig_id,d,price,at)
+        if data:
+            messaging.send(messaging.Message(data=data,topic="signals",android=messaging.AndroidConfig(priority="high")))
+    except Exception as e:print("FCM warn",type(e).__name__)
+
+def push_open_price_updates(prices):
+    # Only actual original live signals and exact Binance market quotes.
+    # This is unreachable while the Binance scanner is blocked.
+    at=int(time.time()*1000)
+    for snap in db.collection("signals").where("global_status","==","OPEN").stream():
+        d=snap.to_dict() or {}
+        if str(d.get("exchange") or "BINANCE").upper()!="BINANCE":continue
+        px=prices.get(str(d.get("symbol","")).upper())
+        if px is None:continue
+        data=_signal_push_data(snap.id,d,px,at,True)
+        if not data or "expires_at_ms" not in data:continue
+        try:messaging.send(messaging.Message(data=data,topic="signals",android=messaging.AndroidConfig(priority="normal")))
+        except Exception as e:print("FCM update warn",type(e).__name__)
+
 def manage_open_signals(tickers: dict):
     now = datetime.now(timezone.utc)
     now_ms = int(now.timestamp() * 1000)
@@ -216,7 +268,7 @@ def scan_5m_signals(params: dict):
             "created_at": firestore.SERVER_TIMESTAMP,
         }, merge=True)
 
-        push_fcm_signal(sig_id, sym, side, last_close)
+        push_fcm_signal(sig_id, sym, side, last_close, sl, tp1, tp2, int(params["ttl_seconds"]))
         send_telegram(f"⚡ <b>{side} {sym}</b> (5m)\nEntry: <code>{last_close}</code>\nSL: <code>{sl}</code> | TP1: <code>{tp1}</code> | TP2: <code>{tp2}</code>\nTBR: {tbr:.2f} | VolZ: {vol_z:.1f}")
 
 def main():
@@ -235,6 +287,7 @@ def main():
             health.set(dict(status="UNAVAILABLE",last_attempt_at=now,source="BINANCE"),merge=True)
             return
         manage_open_signals(prices)
+        push_open_price_updates(prices)
         scan_5m_signals(load_promoted_params())
         health.set(dict(status="SCANNER_RAN",last_attempt_at=now,last_success_at=int(time.time()),source="BINANCE",ticker_count=len(prices)),merge=True)
     except Exception as e:
