@@ -37,6 +37,97 @@ def features(rows, latest):
     }
 
 
+CANDLE_URL = "https://www.okx.com/api/v5/market/candles"
+HOLD_BARS = 12
+COST = 0.0021
+VERSION = "okx_5m_flow_v1"
+
+
+def decision(row, observed_ms):
+    if row["status"] != "SHADOW_INPUT_READY":
+        return {"side": "UNOBSERVED"}
+    ratio, z = row["taker_buy_ratio"], row["volume_z"]
+    side = "LONG" if z >= 1.5 and ratio >= 0.56 else "SHORT" if z >= 1.5 and ratio <= 0.44 else "NONE"
+    return {"side": side, "entry_bar_ms": (observed_ms // BAR_MS + 1) * BAR_MS}
+
+
+def candles(rows):
+    output = {}
+    for row in rows:
+        if len(row) < 9 or row[8] != "1":
+            continue
+        ts, entry, close = int(row[0]), float(row[1]), float(row[4])
+        if ts % BAR_MS == 0 and all(math.isfinite(p) and p > 0 for p in (entry, close)):
+            output[ts] = entry, close
+    return output
+
+
+def score(side, first, prices):
+    expected = range(first, first + HOLD_BARS * BAR_MS, BAR_MS)
+    if not all(ts in prices for ts in expected):
+        return None
+    last = first + (HOLD_BARS - 1) * BAR_MS
+    entry, exit_price = prices[first][0], prices[last][1]
+    gross = (exit_price / entry - 1) * (1 if side == "LONG" else -1)
+    return {"entry": entry, "exit": exit_price, "gross_return": gross, "net_return": gross - COST,
+            "assumed_round_trip_cost": COST, "funding_included": False,
+            "entry_bar_ms": first, "exit_bar_ms": last}
+
+
+def record_shadow(db, latest, markets, observed_ms):
+    from google.api_core.exceptions import AlreadyExists
+    from google.cloud.firestore_v1 import FieldFilter
+
+    decisions = db.collection("okx_5m_shadow_decisions")
+    outcomes = db.collection("okx_5m_shadow_outcomes")
+    for symbol, row in markets.items():
+        if row["status"] != "SHADOW_INPUT_READY":
+            continue
+        ref = decisions.document(f"{VERSION}_{latest}_{symbol}")
+        try:
+            ref.create({"version": VERSION, "bar_open_ms": latest,
+                        "observed_at_ms": observed_ms, "symbol": symbol,
+                        "features": row, **decision(row, observed_ms)})
+        except AlreadyExists:
+            pass
+
+    cutoff = observed_ms // BAR_MS * BAR_MS
+    pending = {}
+    recent = decisions.where(filter=FieldFilter("entry_bar_ms", ">=", cutoff - 96 * BAR_MS))
+    for doc in recent.stream(timeout=20):
+        row = doc.to_dict()
+        if row["version"] == VERSION and row["side"] in ("LONG", "SHORT") and row["entry_bar_ms"] + HOLD_BARS * BAR_MS <= cutoff:
+            pending[doc.id] = row
+    done = {doc.id for doc in db.get_all((outcomes.document(k) for k in pending), timeout=20) if doc.exists} if pending else set()
+    results = 0
+    with requests.Session() as session:
+        for symbol in markets:
+            needed = [(key, row) for key, row in pending.items() if key not in done and row["symbol"] == symbol]
+            if not needed:
+                continue
+            try:
+                response = session.get(CANDLE_URL, params={"instId": symbol, "bar": "5m", "limit": 100}, timeout=12)
+                response.raise_for_status()
+                body = response.json()
+                if body.get("code") != "0":
+                    print("SHADOW_CANDLE_ERROR", symbol, body.get("code"))
+                    continue
+                prices = candles(body["data"])
+            except (requests.RequestException, ValueError, TypeError, KeyError) as exc:
+                print("SHADOW_CANDLE_ERROR", symbol, type(exc).__name__)
+                continue
+            for key, row in needed:
+                outcome = score(row["side"], row["entry_bar_ms"], prices)
+                if outcome is not None:
+                    try:
+                        outcomes.document(key).create({**outcome, "version": VERSION, "symbol": symbol,
+                                                        "side": row["side"], "mode": "SHADOW_ONLY"})
+                        results += 1
+                    except AlreadyExists:
+                        pass
+    return results
+
+
 def main():
     # Leave one closed bar for publication latency.
     latest = (time.time_ns() // 1_000_000 // BAR_MS - 2) * BAR_MS
@@ -60,7 +151,9 @@ def main():
 
         app = firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["FIREBASE_SA_JSON"])))
         try:
-            firestore.client(app=app).collection("okx_5m_shadow_features").document(str(latest)).set(evidence)
+            db = firestore.client(app=app)
+            db.collection("okx_5m_shadow_features").document(str(latest)).set(evidence)
+            evidence["shadow_outcomes_written"] = record_shadow(db, latest, result, time.time_ns() // 1_000_000)
         finally:
             firebase_admin.delete_app(app)
     print("TAKER_FLOW_PROBE", json.dumps(evidence, allow_nan=False))
