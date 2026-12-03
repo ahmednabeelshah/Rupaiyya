@@ -54,7 +54,7 @@ jobs:
           fingerprint = hashlib.sha256(Path(path).read_bytes()).hexdigest()
           # Re-running the same Actions run reattaches to its original Databricks run.
           run_name = f"Rupaiyya autonomous research batch ({os.environ['GITHUB_RUN_ID']})"
-          active = api("runs/list?active_only=true&limit=100")
+          active = api("runs/list?active_only=true&limit=25")
           if active.get("has_more") or active.get("next_page_token"):
               raise SystemExit("Cannot verify active Databricks research runs")
           if any(row.get("run_name", "").startswith("Rupaiyya autonomous research batch")
