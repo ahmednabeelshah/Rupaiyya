@@ -1,10 +1,6 @@
 name: Databricks mass backtest
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - databricks/mass_quant_v2_backtest.py
 permissions:
   contents: read
 concurrency:
@@ -12,6 +8,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   submit:
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
