@@ -15,7 +15,8 @@ MANIFEST = Path(
 
 VERSION = "v1"
 BATCHES = [(12, 6), (12, 12), (24, 6), (48, 6), (48, 12), (48, 24), (96, 12), (96, 24)]
-CHECKPOINT = MANIFEST.parent / "autonomous_research_v1"
+BATCHES = BATCHES[:1]
+CHECKPOINT = MANIFEST.parent / "autonomous_research_v1_smoke_f840d299"
 dbutils.fs.mkdirs(str(CHECKPOINT))
 existing = set()
 for item in dbutils.fs.ls(str(CHECKPOINT)):
