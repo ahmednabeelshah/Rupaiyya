@@ -70,6 +70,14 @@ jobs:
               if lifecycle in {"TERMINATED", "SKIPPED", "INTERNAL_ERROR"}:
                   print(f'Databricks run: {snapshot.get("run_page_url", run_id)}', flush=True)
                   if state.get("result_state") == "SUCCESS":
+                      task = next(t for t in snapshot["tasks"] if t["task_key"] == "mass_backtest")
+                      result = api(f'runs/get-output?run_id={task["run_id"]}')["notebook_output"]
+                      report = json.loads(result["result"])
+                      print("SWEEP_RESULT", json.dumps({
+                          "rules_tested": report.get("rules_tested"),
+                          "development_candidates": report.get("development_candidates"),
+                          "snapshot_rows": report.get("snapshot_rows"),
+                      }), flush=True)
                       break
                   raise SystemExit(f'Databricks result: {state.get("result_state") or lifecycle}')
               time.sleep(20)
