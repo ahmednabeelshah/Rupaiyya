@@ -43,6 +43,49 @@ def summarize(decisions, outcomes, now_ms):
     }
 
 
+def portfolio_check(records, outcomes, now_ms):
+    # Diagnostic allocation: three equal fixed-notional slots, one per symbol.
+    slots = 3
+    held_until = {}
+    realized = Counter()
+    accepted = skipped = pending = missing = 0
+    eligible = [(key, row) for key, row in records.items()
+                if row.get("side") in ("LONG", "SHORT") and row["entry_bar_ms"] <= now_ms]
+    for key, row in sorted(eligible, key=lambda item: (item[1]["entry_bar_ms"], item[1]["symbol"], item[0])):
+        start, symbol = row["entry_bar_ms"], row["symbol"]
+        held_until = {name: end for name, end in held_until.items() if end > start}
+        if symbol in held_until or len(held_until) >= slots:
+            skipped += 1
+            continue
+        end = start + HOLD_BARS * BAR_MS
+        held_until[symbol] = end
+        accepted += 1
+        if end > now_ms:
+            pending += 1
+            continue
+        outcome = outcomes.get(key) or {}
+        net = outcome.get("net_return")
+        if type(net) not in (int, float) or not math.isfinite(net):
+            missing += 1
+            continue
+        realized[end] += net / slots
+
+    equity = peak = 1.0
+    drawdown = 0.0
+    for end in sorted(realized):
+        equity += realized[end]
+        peak = max(peak, equity)
+        drawdown = max(drawdown, 1 - equity / peak)
+    complete = bool(realized) and missing == 0
+    return {
+        "slots": slots, "accepted": accepted, "skipped_capacity_or_overlap": skipped,
+        "awaiting_exit": pending, "mature_without_outcome": missing,
+        "realized_return": equity - 1 if complete else None,
+        "closed_equity_drawdown": drawdown if complete else None,
+        "scope": "Fixed notional and realized exits only. Funding and intratrade drawdown are unmeasured.",
+    }
+
+
 def main():
     import firebase_admin
     from firebase_admin import credentials, firestore
@@ -70,6 +113,7 @@ def main():
             "version": VERSION, "window_start_ms": start_ms, "as_of_ms": now_ms,
             "mode": "SHADOW_ONLY",
             "total": summarize(records.items(), outcomes, now_ms),
+            "portfolio_check": portfolio_check(records, outcomes, now_ms),
             "markets": {symbol: summarize(
                 ((key, row) for key, row in records.items() if row["symbol"] == symbol), outcomes, now_ms
             ) for symbol in MARKETS},
