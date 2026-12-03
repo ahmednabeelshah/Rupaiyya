@@ -39,6 +39,8 @@ jobs:
         env:
           FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
         run: python common_price_backend.py
+      - name: Probe alternate five-minute taker flow
+        run: python okx_taker_flow_probe.py
 
       - name: Monthly Keep-Alive Commit
         if: always()
