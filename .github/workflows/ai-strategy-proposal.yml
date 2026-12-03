@@ -1,9 +1,6 @@
 name: AI strategy proposal backtest
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['databricks/research_trend_pullback_v1.py', '.github/workflows/ai-strategy-proposal.yml']
 permissions:
   contents: read
 concurrency:
@@ -11,6 +8,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   submit:
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
