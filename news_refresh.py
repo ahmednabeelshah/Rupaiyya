@@ -22,15 +22,13 @@ FEEDS = {
 
 
 def impact(title):
-    # Conservative headline-level directional clues, not model predictions.
-    positive = re.search(r"\b(rally|rallies|rebounds?|recovery|surges?|soars?|inflows?|record high|gains?|bullish|price jumps?)\b", title, re.I)
-    negative = re.search(r"\b(crash(?:es)?|plunges?|hack(?:ed|s)?|exploits?|outflows?|sell-off|losses?|bearish|depeg(?:s|ged)?|scam(?:s)?|fraud|crackdown|liquidations?|price falls?)\b", title, re.I)
-    if re.search(r"\b(volume|funding|open interest)\b", title, re.I) and not re.search(r"\b(price|rally|losses|outflows?|inflows?)\b", title, re.I):
+    # Conservative directional headline cues; conflicting cues remain neutral.
+    positive = re.search(r"\b(rally|rallies|rallied|rebounds?|recovery|surges?|soars?|climbs?|rises?|jumps?|inflows?|record high|all.time high|gains?|bullish|breaks? above|approval|adoption|accumulat(?:ion|es)|buying pressure|price increases?)\b", title, re.I)
+    negative = re.search(r"\b(crash(?:es)?|plunges?|falls?|drops?|declines?|slumps?|hack(?:ed|s)?|exploits?|outflows?|sell.off|losses?|bearish|depeg(?:s|ged)?|scam(?:s)?|fraud|crackdown|liquidations?|breaks? below|selling pressure|price decreases?)\b", title, re.I)
+    if re.search(r"\b(volume|funding|open interest)\b", title, re.I) and not re.search(r"\b(price|rally|losses|outflows?|inflows?)\b",title,re.I):
         return "NEUTRAL"
-    if positive and not negative:
-        return "BULLISH"
-    if negative and not positive:
-        return "BEARISH"
+    if positive and not negative: return "BULLISH"
+    if negative and not positive: return "BEARISH"
     return "NEUTRAL"
 
 
@@ -77,7 +75,7 @@ def main():
     db = firestore.client(app=app)
     ref = db.collection("app_state").document("news")
     previous = ref.get().to_dict() or {}
-    if 0 <= now-int(previous.get("updated_at") or 0)<600:
+    if json.loads(previous.get("json") or "{}").get("classifier_version") == "v2" and 0 <= now-int(previous.get("updated_at") or 0)<600:
         print("News refresh not yet due")
         return
     with ThreadPoolExecutor(max_workers=len(FEEDS)) as pool:
@@ -108,8 +106,12 @@ def main():
         if isinstance(url, str) and url.startswith("https://") and isinstance(published, (int, float)) and (now - 172800) * 1000 <= published <= (now + 300) * 1000:
             by_url.setdefault(url, article)
     stories = sorted(by_url.values(), key=lambda item: item["published_at"], reverse=True)[:40]
+    for article in stories:
+        article["impact"] = article["sentiment"] = impact(article.get("headline") or article.get("title") or "")
+        article["sentiment_method"] = "headline_keyword_heuristic_v2"
     age = max(0, now - stories[0]["published_at"] / 1000)
     payload = {
+        "classifier_version": "v2",
         "updated_at": now * 1000,
         "fresh": age < 5400,
         "last_attempt_at": now * 1000,
