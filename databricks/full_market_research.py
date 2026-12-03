@@ -16,10 +16,15 @@ FILES = "workspace.default.rupaiyya_hourly_archive_files"
 VOLUME = Path("/Volumes/workspace/default/rupaiyya")
 ROOT = VOLUME / "independent_full_market_research"
 ROOT.mkdir(parents=True, exist_ok=True)
-EXPERIMENTS = [(family, lookback, hold)
-               for lookback in (24, 48, 72, 96)
-               for hold in (3, 6, 12)
-               for family in ("trend_pullback", "breakout", "mean_reversion")]
+# Rotate distinct mechanisms before trying a second horizon.
+EXPERIMENTS = [
+    (family, lookback, hold)
+    for lookback in (48, 24, 72, 36, 96, 120, 168, 240, 336, 504, 720, 18)
+    for hold in (6, 3, 12, 1, 2, 4, 8, 16, 24, 36)
+    for family in ("compression_breakout", "trend_pullback", "mean_reversion",
+                   "momentum_acceleration", "breakout")
+    if hold <= lookback // 2
+]
 dbutils.widgets.text("experiment_source_sha256", "")
 source_hash = dbutils.widgets.get("experiment_source_sha256")
 if not re.fullmatch(r"[0-9a-f]{64}", source_hash):
@@ -62,10 +67,13 @@ periods = bars.groupBy("cohort", "market_type").agg(
 
 w = Window.partitionBy("market_id").orderBy("ts_ms")
 prior = w.rowsBetween(-LOOKBACK, -1)
+recent = w.rowsBetween(-max(3, LOOKBACK // 4), -1)
 grid = bars.select(
     "*", F.lag("ts_ms", LOOKBACK).over(w).alias("lookback_ms"),
     F.lag("close", LOOKBACK).over(w).alias("trend_start"),
     F.lag("close").over(w).alias("previous_close"),
+    F.lag("close", max(3, LOOKBACK // 4)).over(w).alias("recent_start"),
+    F.stddev_pop("close").over(recent).alias("recent_std"),
     F.max("high").over(prior).alias("prior_high"),
     F.min("low").over(prior).alias("prior_low"),
     F.avg("close").over(prior).alias("prior_mean"),
@@ -93,7 +101,24 @@ above = F.col("close") > F.col("prior_high")
 below = F.col("close") < F.col("prior_low")
 std = F.col("prior_std") > 0
 rules = []
-if family == "breakout":
+if family == "compression_breakout":
+    squeeze = F.try_divide(F.col("recent_std"), F.col("prior_std"))
+    rules.append(("BASELINE_UNFILTERED_BREAKOUT", direction(above, below)))
+    for threshold in (.40, .55, .70):
+        compressed = squeeze <= threshold
+        rules.append((f"COMPRESSION_BREAKOUT_{threshold:g}",
+                      direction(above & compressed, below & compressed)))
+elif family == "momentum_acceleration":
+    trend = F.try_divide(F.col("previous_close"), F.col("trend_start")) - 1
+    impulse = F.try_divide(F.col("close"), F.col("recent_start")) - 1
+    rules.append(("BASELINE_SIGNED_TREND", direction(trend > 0, trend < 0)))
+    acceleration = F.abs(impulse)
+    for threshold in (1.0, 1.5, 2.0):
+        faster = acceleration >= threshold * F.abs(trend) / 4
+        rules.append((f"MOMENTUM_ACCELERATION_{threshold:g}",
+                      direction((trend > 0) & (impulse > 0) & faster,
+                                (trend < 0) & (impulse < 0) & faster)))
+elif family == "breakout":
     for multiplier in (1.0, 1.25, 1.5, 2.0):
         volume_ok = (F.col("prior_volume") > 0) & (F.col("volume") >= multiplier * F.col("prior_volume"))
         rules.append((f"VOLUME_BREAKOUT_{LOOKBACK}_{multiplier:g}", direction(above & volume_ok, below & volume_ok)))
@@ -147,7 +172,7 @@ def development_pass(row):
 candidates = []
 for (cohort, market_type, rule), periods_by_name in grouped.items():
     dev = [periods_by_name.get(name) for name in ("IS", "VALIDATION")]
-    if all(development_pass(row) for row in dev):
+    if not rule.startswith("BASELINE_") and all(development_pass(row) for row in dev):
         candidates.append({
             "cohort": cohort, "market_type": market_type, "rule": rule,
             "development_min_pf": min(row["profit_factor"] for row in dev),
