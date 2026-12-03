@@ -30,29 +30,44 @@ source_hash = dbutils.widgets.get("experiment_source_sha256")
 if not re.fullmatch(r"[0-9a-f]{64}", source_hash):
     raise RuntimeError("Missing notebook fingerprint")
 
-inventory = json.loads((VOLUME / "research_archive_inventory.json").read_text())
+dbutils.widgets.text("batch_number", "")
+dbutils.widgets.text("allow_partial", "false")
+selected = dbutils.widgets.get("batch_number")
+partial_allowed = dbutils.widgets.get("allow_partial") == "true"
+if selected and (not selected.isdecimal() or not 1 <= int(selected) <= len(EXPERIMENTS)):
+    raise ValueError("Invalid batch number")
+inventory_path = VOLUME / "research_archive_inventory.json"
+if not inventory_path.is_file() or not spark.catalog.tableExists(TABLE) or not spark.catalog.tableExists(FILES):
+    dbutils.notebook.exit(json.dumps({"status": "DATA_UNAVAILABLE", "research_only": True}))
+inventory = json.loads(inventory_path.read_text())
 completed = {row.archive for row in spark.table(FILES).select("archive").collect()}
 pending = sum(job[0] not in completed for job in inventory["jobs"])
-if pending:
+if pending and not partial_allowed:
     dbutils.notebook.exit(json.dumps({"status": "BACKFILL_PENDING", "files_pending": pending,
                                      "catalog_markets": len(inventory["pairs"]), "research_only": True}))
 version = DeltaTable.forName(spark, TABLE).history(1).select("version").first().version
 bars = spark.read.option("versionAsOf", version).table(TABLE)
 snapshot = f"{TABLE}@{version}"
-for family, LOOKBACK, HOLD in EXPERIMENTS:
+for batch_number, (family, LOOKBACK, HOLD) in enumerate(EXPERIMENTS, 1):
+    if selected and batch_number != int(selected):
+        continue
     identity = json.dumps([source_hash, family, LOOKBACK, HOLD])
     fingerprint = hashlib.sha256(identity.encode()).hexdigest()
     checkpoint_file = ROOT / f"{fingerprint}.json"
-    if not checkpoint_file.is_file():
+    if pending or not checkpoint_file.is_file():
         break
     saved = json.loads(checkpoint_file.read_text())
     if saved.get("status") != "BATCH_COMPLETE" or saved.get("fingerprint") != fingerprint:
         raise RuntimeError("Invalid research checkpoint")
+    if selected:
+        dbutils.notebook.exit(saved)
 else:
     dbutils.notebook.exit(json.dumps({"status": "ALL_BATCHES_COMPLETE", "research_only": True,
                                      "snapshot": snapshot, "catalog_markets": len(inventory["pairs"])}))
 coverage = bars.agg(F.min("ts_ms").alias("first"), F.max("ts_ms").alias("last"),
                     F.count("*").alias("rows"), F.countDistinct("market_id").alias("markets")).first()
+if not coverage.rows:
+    dbutils.notebook.exit(json.dumps({"status": "DATA_UNAVAILABLE", "research_only": True}))
 if not 0 < coverage.first < coverage.last:
     raise RuntimeError("Invalid snapshot time range")
 bars = bars.withColumn("market_type", F.split("market_id", r"\|").getItem(1)).withColumn(
@@ -157,7 +172,9 @@ def metrics(groups):
 
 summary = [row.asDict() for row in metrics(["cohort", "market_type", "split", "rule", "cost_case"]).collect()]
 if not summary:
-    raise RuntimeError("No eligible signals in the committed snapshot")
+    dbutils.notebook.exit(json.dumps({"status": "INSUFFICIENT_HISTORY",
+        "batch_number": batch_number, "snapshot_markets": coverage.markets,
+        "snapshot_rows": coverage.rows, "research_only": True}))
 grouped = {}
 for row in summary:
     if row["cost_case"] == "STRESS":
@@ -172,7 +189,7 @@ def development_pass(row):
 candidates = []
 for (cohort, market_type, rule), periods_by_name in grouped.items():
     dev = [periods_by_name.get(name) for name in ("IS", "VALIDATION")]
-    if not rule.startswith("BASELINE_") and all(development_pass(row) for row in dev):
+    if not pending and not rule.startswith("BASELINE_") and all(development_pass(row) for row in dev):
         candidates.append({
             "cohort": cohort, "market_type": market_type, "rule": rule,
             "development_min_pf": min(row["profit_factor"] for row in dev),
@@ -181,15 +198,17 @@ candidates.sort(key=lambda row: (-row["development_min_pf"], row["rule"]))
 report = json.dumps({
     "snapshot_rows": coverage.rows, "snapshot_markets": coverage.markets,
     "first_ms": coverage.first, "last_ms": coverage.last, "split_cutoffs_ms": [row.asDict() for row in periods.collect()],
-    "status": "BATCH_COMPLETE", "research_only": True, "batch": {"family": family, "lookback": LOOKBACK, "hold": HOLD},
+    "status": "SMOKE_TEST_COMPLETE" if pending else "BATCH_COMPLETE",
+    "batch_number": batch_number, "files_pending": pending, "research_only": True, "batch": {"family": family, "lookback": LOOKBACK, "hold": HOLD},
     "snapshot": snapshot, "fingerprint": fingerprint, "entry": "next hourly open", "exit": f"{HOLD}th hourly bar close",
     "validation_scope": "Development-only hourly OHLCV screen; historical OOS excluded. Independent verified Binance spot and futures archives. Portfolio drawdown, actual funding and asset identity are unverified.",
     "seconds": round(time.monotonic() - START, 2), "rules_tested": len(rules),
     "development_candidates": candidates, "summary": summary,
 }, allow_nan=False)
-if not dbutils.fs.put(str(checkpoint_file), report, False):
-    raise RuntimeError("Checkpoint write failed")
-if checkpoint_file.read_text() != report:
-    raise RuntimeError("Checkpoint readback mismatch")
+if not pending:
+    if not dbutils.fs.put(str(checkpoint_file), report, False):
+        raise RuntimeError("Checkpoint write failed")
+    if checkpoint_file.read_text() != report:
+        raise RuntimeError("Checkpoint readback mismatch")
 print("RESEARCH_BATCH_COMPLETE", LOOKBACK, HOLD)
 dbutils.notebook.exit(report)
