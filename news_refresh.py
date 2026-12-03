@@ -14,11 +14,7 @@ from firebase_admin import credentials, firestore
 import requests
 
 
-FEEDS = {
-    "CoinDesk": "https://www.coindesk.com/arc/outboundfeeds/rss/",
-    "Cointelegraph": "https://cointelegraph.com/rss",
-    "Decrypt": "https://decrypt.co/feed/",
-}
+FEEDS = {'CoinDesk': 'https://www.coindesk.com/arc/outboundfeeds/rss/', 'Cointelegraph': 'https://cointelegraph.com/rss', 'Decrypt': 'https://decrypt.co/feed/', 'CryptoSlate': 'https://cryptoslate.com/feed/'}
 
 
 def impact(title):
@@ -105,7 +101,7 @@ def main():
         published = article.get("published_at")
         if isinstance(url, str) and url.startswith("https://") and isinstance(published, (int, float)) and (now - 172800) * 1000 <= published <= (now + 300) * 1000:
             by_url.setdefault(url, article)
-    stories = sorted(by_url.values(), key=lambda item: item["published_at"], reverse=True)[:40]
+    stories = sorted(by_url.values(), key=lambda item: item["published_at"], reverse=True)[:100]
     for article in stories:
         article["impact"] = article["sentiment"] = impact(article.get("headline") or article.get("title") or "")
         article["sentiment_method"] = "headline_keyword_heuristic_v2"
