@@ -1,5 +1,7 @@
 # Databricks notebook source
 """Read-only mass backtest of hourly OHLCV hypotheses on the committed Quant V2 snapshot."""
+import hashlib
+import re
 import json
 import time
 from pathlib import Path
@@ -15,13 +17,18 @@ MANIFEST = Path(
 
 VERSION = "v1"
 BATCHES = [(12, 6), (12, 12), (24, 6), (48, 6), (48, 12), (48, 24), (96, 12), (96, 24)]
-CHECKPOINT = MANIFEST.parent / "autonomous_research_v1"
+dbutils.widgets.text("experiment_source_sha256", "")
+source_hash = dbutils.widgets.get("experiment_source_sha256")
+if not re.fullmatch(r"[0-9a-f]{64}", source_hash):
+    raise RuntimeError("Missing experiment notebook fingerprint")
+fingerprint = hashlib.sha256(source_hash.encode() + MANIFEST.read_bytes()).hexdigest()
+CHECKPOINT = MANIFEST.parent / "autonomous_research_v1" / fingerprint
 dbutils.fs.mkdirs(str(CHECKPOINT))
 existing = set()
 for item in dbutils.fs.ls(str(CHECKPOINT)):
     if item.name.startswith(f"{VERSION}_{MANIFEST.stem}_") and item.name.endswith(".json"):
         saved = json.loads(Path(item.path.removeprefix("dbfs:")).read_text())
-        if saved.get("status") != "BATCH_COMPLETE" or saved.get("snapshot") != MANIFEST.stem:
+        if saved.get("status") != "BATCH_COMPLETE" or saved.get("snapshot") != MANIFEST.stem or saved.get("fingerprint") != fingerprint:
             raise RuntimeError("Invalid checkpoint")
         batch = saved["batch"]
         if item.name != f"{VERSION}_{MANIFEST.stem}_{batch['lookback']}_{batch['hold']}.json":
@@ -144,11 +151,14 @@ report = json.dumps({
     "snapshot_rows": coverage.rows, "snapshot_markets": coverage.markets,
     "first_ms": coverage.first, "last_ms": coverage.last, "split_cutoffs_ms": [row.asDict() for row in periods.collect()],
     "status": "BATCH_COMPLETE", "research_only": True, "batch": {"lookback": LOOKBACK, "hold": HOLD},
-    "snapshot": MANIFEST.stem, "entry": "next hourly open", "exit": f"{HOLD}th hourly bar close",
+    "snapshot": MANIFEST.stem, "fingerprint": fingerprint, "entry": "next hourly open", "exit": f"{HOLD}th hourly bar close",
     "validation_scope": "Development-only hourly OHLCV screen; historical OOS excluded. Base snapshot only, not repair overlay. Portfolio drawdown, actual funding and asset identity are unverified.",
     "seconds": round(time.monotonic() - START, 2), "rules_tested": len(rules),
     "development_candidates": candidates, "summary": summary,
 }, allow_nan=False)
-dbutils.fs.put(str(checkpoint_file), report, False)
+if not dbutils.fs.put(str(checkpoint_file), report, False):
+    raise RuntimeError("Checkpoint write failed")
+if checkpoint_file.read_text() != report:
+    raise RuntimeError("Checkpoint readback mismatch")
 print("RESEARCH_BATCH_COMPLETE", LOOKBACK, HOLD)
 dbutils.notebook.exit(report)
