@@ -25,7 +25,10 @@ CACHE = ROOT / "archive_cache"
 CACHE.mkdir(parents=True, exist_ok=True)
 SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT")
 START_YEAR = 2021
-LOOKBACK, HOLD = 48, 6
+EXPERIMENTS = [(family, lookback, hold)
+               for lookback in (24, 48, 72, 96)
+               for hold in (3, 6, 12)
+               for family in ("trend_pullback", "breakout", "mean_reversion")]
 dbutils.widgets.text("experiment_source_sha256", "")
 source_hash = dbutils.widgets.get("experiment_source_sha256")
 if not re.fullmatch(r"[0-9a-f]{64}", source_hash):
@@ -96,13 +99,18 @@ with ThreadPoolExecutor(max_workers=8) as pool:
     loaded = list(pool.map(fetch_available, jobs))
 inventory = [(name, sha) for name, sha, _, _ in loaded]
 snapshot = hashlib.sha256(json.dumps(inventory).encode()).hexdigest()
-fingerprint = hashlib.sha256((snapshot + source_hash).encode()).hexdigest()
-checkpoint_file = ROOT / f"{fingerprint}.json"
-if checkpoint_file.is_file():
+for family, LOOKBACK, HOLD in EXPERIMENTS:
+    identity = json.dumps([snapshot, source_hash, family, LOOKBACK, HOLD])
+    fingerprint = hashlib.sha256(identity.encode()).hexdigest()
+    checkpoint_file = ROOT / f"{fingerprint}.json"
+    if not checkpoint_file.is_file():
+        break
     saved = json.loads(checkpoint_file.read_text())
     if saved.get("status") != "BATCH_COMPLETE" or saved.get("fingerprint") != fingerprint:
         raise RuntimeError("Invalid independent checkpoint")
-    dbutils.notebook.exit(json.dumps({**saved, "status": "ALL_BATCHES_COMPLETE"}))
+else:
+    dbutils.notebook.exit(json.dumps({"status": "ALL_BATCHES_COMPLETE", "research_only": True,
+                                     "snapshot": snapshot, "snapshot_rows": sum(len(x[2]) for x in loaded)}))
 records = [row for _, _, rows, _ in loaded for row in rows]
 bars = spark.createDataFrame(records, "market_id STRING, ts_ms LONG, open DOUBLE, high DOUBLE, low DOUBLE, close DOUBLE, volume DOUBLE")
 coverage = bars.agg(F.min("ts_ms").alias("first"), F.max("ts_ms").alias("last"),
@@ -126,6 +134,8 @@ w = Window.partitionBy("market_id").orderBy("ts_ms")
 prior = w.rowsBetween(-LOOKBACK, -1)
 grid = bars.select(
     "*", F.lag("ts_ms", LOOKBACK).over(w).alias("lookback_ms"),
+    F.lag("close", LOOKBACK).over(w).alias("trend_start"),
+    F.lag("close").over(w).alias("previous_close"),
     F.max("high").over(prior).alias("prior_high"),
     F.min("low").over(prior).alias("prior_low"),
     F.avg("close").over(prior).alias("prior_mean"),
@@ -153,14 +163,22 @@ above = F.col("close") > F.col("prior_high")
 below = F.col("close") < F.col("prior_low")
 std = F.col("prior_std") > 0
 rules = []
-for multiplier in (1.0, 1.25, 1.5, 1.75, 2.0, 2.5):
-    volume_ok = (F.col("prior_volume") > 0) & (F.col("volume") >= multiplier * F.col("prior_volume"))
-    rules.append((f"VOLUME_BREAKOUT_{LOOKBACK}_{multiplier:g}", direction(above & volume_ok, below & volume_ok)))
-for width in (1.0, 1.5, 2.0, 2.5, 3.0):
-    lower = F.col("close") < F.col("prior_mean") - width * F.col("prior_std")
-    upper = F.col("close") > F.col("prior_mean") + width * F.col("prior_std")
-    rules.append((f"MEAN_REVERSION_{LOOKBACK}_{width:g}", direction(lower & std, upper & std)))
-rules.append((f"BREAKOUT_{LOOKBACK}", direction(above, below)))
+if family == "breakout":
+    for multiplier in (1.0, 1.25, 1.5, 2.0):
+        volume_ok = (F.col("prior_volume") > 0) & (F.col("volume") >= multiplier * F.col("prior_volume"))
+        rules.append((f"VOLUME_BREAKOUT_{LOOKBACK}_{multiplier:g}", direction(above & volume_ok, below & volume_ok)))
+elif family == "mean_reversion":
+    for width in (1.0, 1.5, 2.0, 2.5):
+        lower = F.col("close") < F.col("prior_mean") - width * F.col("prior_std")
+        upper = F.col("close") > F.col("prior_mean") + width * F.col("prior_std")
+        rules.append((f"MEAN_REVERSION_{LOOKBACK}_{width:g}", direction(lower & std, upper & std)))
+else:
+    trend = F.try_divide(F.col("previous_close"), F.col("trend_start")) - 1
+    depth = F.try_divide(F.col("close") - F.col("prior_mean"), F.col("prior_std"))
+    for floor in (.02, .04):
+        for width in (.75, 1.25):
+            rules.append((f"TREND_PULLBACK_{LOOKBACK}_{floor:g}_{width:g}",
+                          direction((trend >= floor) & (depth <= -width), (trend <= -floor) & (depth >= width))))
 signals = grid.select(
     "market_id", "cohort", "market_type", "split", "entry", "exit",
     F.explode(F.array(*[F.struct(F.lit(name).alias("rule"), side.alias("side"))
@@ -208,7 +226,7 @@ candidates.sort(key=lambda row: (-row["development_min_pf"], row["rule"]))
 report = json.dumps({
     "snapshot_rows": coverage.rows, "snapshot_markets": coverage.markets,
     "first_ms": coverage.first, "last_ms": coverage.last, "split_cutoffs_ms": [row.asDict() for row in periods.collect()],
-    "status": "BATCH_COMPLETE", "research_only": True, "batch": {"lookback": LOOKBACK, "hold": HOLD},
+    "status": "BATCH_COMPLETE", "research_only": True, "batch": {"family": family, "lookback": LOOKBACK, "hold": HOLD},
     "snapshot": snapshot, "fingerprint": fingerprint, "archive_files": len(inventory), "missing_hours": sum(missing for _, _, _, missing in loaded), "entry": "next hourly open", "exit": f"{HOLD}th hourly bar close",
     "validation_scope": "Development-only hourly OHLCV screen; historical OOS excluded. Independent verified Binance USD-M archive; pilot universe of BTC, ETH and SOL. Portfolio drawdown, actual funding and asset identity are unverified.",
     "seconds": round(time.monotonic() - START, 2), "rules_tested": len(rules),
