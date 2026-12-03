@@ -1,8 +1,8 @@
 name: Autonomous research batch
 on:
-  workflow_dispatch:
-  schedule:
-    - cron: '37 2 * * *'
+  push:
+    branches: [codex/autonomous-v1-smoke]
+    paths: [.github/workflows/autonomous-research.yml]
 permissions:
   contents: read
 concurrency:
