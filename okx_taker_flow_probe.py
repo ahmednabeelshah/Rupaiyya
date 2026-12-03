@@ -9,6 +9,11 @@ import requests
 
 BAR_MS = 300_000
 COUNT = 24
+MARKETS = (
+    "BTC-USDT-SWAP", "ETH-USDT-SWAP", "SOL-USDT-SWAP",
+    "XRP-USDT-SWAP", "DOGE-USDT-SWAP", "ADA-USDT-SWAP",
+    "AVAX-USDT-SWAP", "LINK-USDT-SWAP", "SUI-USDT-SWAP",
+)
 URL = "https://www.okx.com/api/v5/rubik/stat/taker-volume-contract"
 
 
@@ -106,7 +111,7 @@ def record_shadow(db, latest, markets, observed_ms):
             if not needed:
                 continue
             try:
-                response = session.get(CANDLE_URL, params={"instId": symbol, "bar": "5m", "limit": 100}, timeout=12)
+                response = session.get(CANDLE_URL, params={"instId": symbol, "bar": "5m", "limit": 100}, timeout=6)
                 response.raise_for_status()
                 body = response.json()
                 if body.get("code") != "0":
@@ -133,9 +138,9 @@ def main():
     latest = (time.time_ns() // 1_000_000 // BAR_MS - 2) * BAR_MS
     result = {}
     with requests.Session() as session:
-        for symbol in ("BTC-USDT-SWAP", "ETH-USDT-SWAP", "SOL-USDT-SWAP"):
+        for symbol in MARKETS:
             try:
-                response = session.get(URL, params={"instId": symbol, "period": "5m", "unit": "0"}, timeout=12)
+                response = session.get(URL, params={"instId": symbol, "period": "5m", "unit": "0"}, timeout=6)
                 if response.status_code != 200:
                     result[symbol] = {"status": "HTTP_ERROR", "http": response.status_code}
                     continue
