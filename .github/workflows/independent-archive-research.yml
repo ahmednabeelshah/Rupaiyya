@@ -1,11 +1,6 @@
 name: Independent candle refresh
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ["databricks/refresh_hourly_candles.py"]
-  schedule:
-    - cron: '2,17,32,47 * * * *'
 permissions:
   contents: read
 concurrency:
