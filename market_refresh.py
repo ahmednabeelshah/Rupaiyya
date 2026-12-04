@@ -49,6 +49,8 @@ def venue(task):
         msg=str(e).lower(); status='GEOBLOCKED' if '451' in msg or 'restricted location' in msg or 'restricted region' in msg else 'UNAVAILABLE'
         print(name,kind,status,type(e).__name__); return name,kind,status,[]
 
+from supabase_market_mirror import mirror_market_document
+
 def main():
     firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ['FIREBASE_SA_JSON'])))
     db=firestore.client(); state=db.collection('app_state')
@@ -62,7 +64,9 @@ def main():
         except (ValueError,TypeError): payload={}
         if payload:
             payload.update(fresh=False,last_attempt_at=NOW*1000,**extra)
-            ref.set(dict(json=json.dumps(payload)),merge=True)
+            data=dict(json=json.dumps(payload))
+            ref.set(data,merge=True)
+            mirror_market_document(doc,data)
     if not rows:
         stale('catalogue',exchange_status=dict(status)); stale('pulse'); stale('composite')
         state.document('market_health').set(dict(status='UNAVAILABLE',updated_at=NOW,exchange_status=dict(status))); raise RuntimeError('No verified markets; old catalogue preserved')
@@ -83,7 +87,9 @@ def main():
     ordered=sorted(rows,key=lambda r:(list(NAMES).index(r['canonical_asset']),r['market_type'],r['exchange']))
     cat=dict(updated_at=NOW*1000,count=len(rows),exchange_status=dict(status),markets=ordered[:1500],complete=False,fresh=True)
     while len(json.dumps(cat).encode())>850000: cat['markets']=cat['markets'][:-50]
-    state.document('catalogue').set(dict(json=json.dumps(cat),updated_at=NOW),merge=True)
+    catalogue_data=dict(json=json.dumps(cat),updated_at=NOW)
+    state.document('catalogue').set(catalogue_data,merge=True)
+    mirror_market_document('catalogue',catalogue_data)
     if composites:
         state.document('composite').set(dict(json=json.dumps(dict(updated_at=NOW*1000,prices=composites,mode='PAPER_REFERENCE')),updated_at=NOW),merge=True)
         # Snapshots for research; not OHLCV, not live signals. Only one document per 5-minute bucket.
@@ -96,7 +102,9 @@ def main():
         majors=[dict(base=x['base'],last_price=x['price'],change_24h_pct=x['change_24h_pct']) for x in spot if x['base'] in {'BTC','ETH','BNB','SOL','XRP'}]
         risk=statistics.median(abs(x['change_24h_pct']) for x in spot)
         pulse=dict(updated_at=NOW*1000,fresh=True,sentiment=mood,summary=f'{up} of {total} verified coins are up in the last 24 hours.',total_tracked=total,gainers=up,decliners=down,flat=flat,gainer_pct=round(up*100/total,1),decliner_pct=round(down*100/total,1),majors=majors,risk_level='HIGH' if risk>=6 else 'MEDIUM' if risk>=3 else 'LOW',risk_method='median absolute 24h move',source_market_type='SPOT')
-        state.document('pulse').set(dict(json=json.dumps(pulse),updated_at=NOW),merge=True)
+        pulse_data=dict(json=json.dumps(pulse),updated_at=NOW)
+        state.document('pulse').set(pulse_data,merge=True)
+        mirror_market_document('pulse',pulse_data)
     else: stale('pulse')
     state.document('market_health').set(dict(updated_at=NOW,exchange_status=dict(status),verified_rows=len(rows),composites=len(composites),pulse_fresh=bool(spot)))
     print('rows',len(rows),'composites',len(composites),'pulse',len(spot))
