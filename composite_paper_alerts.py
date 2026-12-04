@@ -1,0 +1,118 @@
+"""Notify on actual composite research candidates; never writes production signals or trades."""
+import json
+import math
+import os
+import re
+import time
+
+# Legacy 5m paper-display distances, not calibrated to the hourly composite.
+# These hypothetical levels are expressly TEST ONLY; no execution or promotion.
+SL_PCT, TP1_PCT, TP2_PCT = .006, .006, .012
+MAX_QUOTE_AGE_MS = 120_000
+
+def positive(v):
+    return type(v) in (int, float) and math.isfinite(v) and v > 0
+
+def payload(candidate, quote, now_ms, previously_sent=False):
+    if candidate.get("mode") != "PAPER_RESEARCH" or candidate.get("status") != "PAPER_UNVALIDATED":
+        return None
+    if candidate.get("execution_allowed") is not False or candidate.get("eligible") is not False:
+        return None
+    coin = candidate.get("coin", "")
+    side = candidate.get("candidate_side")
+    identifier = candidate.get("id", "")
+    if not re.fullmatch(r"[A-Z0-9]{1,24}", coin) or not re.fullmatch(r"composite_shadow_v1_[0-9]+_[A-Z0-9]{1,24}", identifier):
+        return None
+    if side not in ("LONG", "SHORT") or candidate.get("venue_count", 0) < 3:
+        return None
+    if quote.get("symbol") != coin + "USDT" or quote.get("market_type") != "FUTURES":
+        return None
+    entry, current, at = candidate.get("reference_price"), quote.get("price"), quote.get("received_at")
+    expires = candidate.get("expires_at")
+    if not all(positive(v) for v in (entry, current, at, expires)):
+        return None
+    if not 0 <= now_ms - at <= MAX_QUOTE_AGE_MS or now_ms >= expires * 1000:
+        return None
+    if len(set(quote.get("venues", [])) & set(candidate.get("venues", []))) < 3:
+        return None
+    sign = 1 if side == "LONG" else -1
+    return {"type": "SIGNAL_PRICE_UPDATE" if previously_sent else "TEST_SIGNAL",
+            "signal_id": "TEST_" + identifier, "symbol": coin+"USDT", "side": side,
+            "market_type": "FUTURES", "coin_name": "Composite paper · unvalidated",
+            "entry": str(entry), "sl": str(entry*(1-sign*SL_PCT)),
+            "tp1": str(entry*(1+sign*TP1_PCT)), "tp2": str(entry*(1+sign*TP2_PCT)),
+            "current_price": str(current), "quote_at": str(int(at)),
+            "expires_at_ms": str(int(expires*1000))}
+
+def self_test():
+    now=1_800_000_000_000
+    d={"mode":"PAPER_RESEARCH","status":"PAPER_UNVALIDATED","execution_allowed":False,
+       "eligible":False,"coin":"BTC","candidate_side":"LONG","id":"composite_shadow_v1_1799996400_BTC",
+       "venue_count":3,"venues":["A","B","C"],"reference_price":100.,"expires_at":now/1000+300}
+    q={"symbol":"BTCUSDT","market_type":"FUTURES","price":101.,"received_at":now,
+       "venues":["A","B","C"]}
+    a=payload(d,q,now); assert a and a["type"]=="TEST_SIGNAL" and a["signal_id"].startswith("TEST_")
+    b=payload(d,q,now,True); assert b["type"]=="SIGNAL_PRICE_UPDATE" and a["signal_id"]==b["signal_id"]
+    assert payload(d,{**q,"received_at":now-120001},now) is None
+    assert payload(d,{**q,"venues":["A","B"]},now) is None
+    assert payload({**d,"execution_allowed":True},q,now) is None
+    assert float(a["sl"])<float(a["entry"])<float(a["tp1"])<float(a["tp2"])
+    s=payload({**d,"candidate_side":"SHORT"},q,now); assert float(s["sl"])>float(s["entry"])>float(s["tp1"])>float(s["tp2"])
+    print("COMPOSITE_ALERT_SELF_TEST_PASS")
+
+def main():
+    self_test()
+    import firebase_admin
+    from firebase_admin import credentials, firestore, messaging
+    app=firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["FIREBASE_SA_JSON"])))
+    db=firestore.client(app=app)
+    state=db.collection("app_state")
+    try:
+        feed=json.loads((state.document("composite_paper_signals").get().to_dict() or {}).get("json") or "{}")
+        prices=json.loads((state.document("scanner_common_prices").get().to_dict() or {}).get("json") or "{}")
+        now=int(time.time()*1000)
+        if feed.get("mode")!="PAPER_RESEARCH" or feed.get("execution_allowed") is not False or not positive(feed.get("expires_at")) or now>=feed["expires_at"]*1000:
+            print("COMPOSITE_ALERTS skipped: no unexpired paper feed"); return
+        if prices.get("mode")!="REFERENCE_ONLY":
+            print("COMPOSITE_ALERTS skipped: no verified reference prices"); return
+        candidates=list(feed.get("candidates") or [])
+        for page_id in feed.get("page_ids", []):
+            if not re.fullmatch(r"composite_paper_signals_[0-9]+_[0-9]+",page_id): continue
+            page=json.loads((state.document(page_id).get().to_dict() or {}).get("json") or "{}")
+            if page.get("mode")=="PAPER_RESEARCH" and page.get("completed_bar")==feed.get("completed_bar"):
+                candidates.extend(page.get("candidates") or [])
+        quotes={q.get("symbol"):q for q in prices.get("prices", [])}
+        ref=state.document("composite_paper_notification_checkpoint")
+        prior=ref.get().to_dict() or {}
+        bar=feed.get("completed_bar")
+        seen=dict(prior.get("sent") or {}) if prior.get("completed_bar")==bar else {}
+        new=updated=failed=0
+        for d in candidates:
+            coin=d.get("coin",""); q=quotes.get(coin+"USDT")
+            if not q: continue
+            key=d.get("id","")
+            data=payload(d,q,now,key in seen)
+            if not data or seen.get(key)==data["quote_at"]: continue
+            try:
+                # Existing opt-in signals topic and stable per-signal Android notification tags.
+                ttl_seconds=max(1,min(3600,int((int(data["expires_at_ms"])-now)/1000)))
+                import datetime
+                messaging.send(messaging.Message(data=data,topic="signals",
+                    android=messaging.AndroidConfig(priority="normal" if key in seen else "high",
+                        ttl=datetime.timedelta(seconds=ttl_seconds))),app=app)
+                if key in seen: updated+=1
+                else: new+=1
+                seen[key]=data["quote_at"]
+            except Exception as e:
+                failed+=1
+                print("COMPOSITE_ALERT_SEND_ERROR",type(e).__name__)
+        if new or updated:
+            ref.set({"completed_bar":bar,"sent":seen,"updated_at":int(time.time())})
+        print("COMPOSITE_ALERTS",json.dumps({"mode":"TEST_ONLY_PAPER","candidates":len(candidates),"new_fcm_accepted":new,"updated_fcm_accepted":updated,"failed":failed,"production_signal_writes":0}))
+    finally:
+        firebase_admin.delete_app(app)
+
+if __name__=="__main__":
+    import sys
+    if "--self-test" in sys.argv: self_test()
+    else: main()
