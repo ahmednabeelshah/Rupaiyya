@@ -1,0 +1,57 @@
+name: Read native research task results
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/read-native-research-results.yml']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+      DATABRICKS_HOST: https://dbc-9c4a24bf-9a4b.cloud.databricks.com
+    steps:
+      - name: Read scheduled runs and bounded result summaries
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from urllib.error import HTTPError
+          from urllib.request import Request, urlopen
+
+          def get(path):
+              request = Request(os.environ["DATABRICKS_HOST"] + "/api/2.2/jobs/" + path,
+                                headers={"Authorization": "Bearer " + os.environ["DATABRICKS_TOKEN"]})
+              with urlopen(request, timeout=20) as response:
+                  return json.load(response)
+
+          def state(item):
+              return {key: item.get("state", {}).get(key)
+                      for key in ("life_cycle_state", "result_state")}
+
+          fields = ("status", "scope", "batch", "batch_number", "rules_tested", "snapshot",
+                    "snapshot_rows", "snapshot_markets", "files_added", "files_pending",
+                    "archive_errors", "catalog_markets", "markets")
+          runs = get("runs/list?job_id=103395879098863&limit=8").get("runs", [])
+          for entry in runs:
+              run = get(f'runs/get?run_id={entry["run_id"]}')
+              print("NATIVE_RUN", json.dumps({"id": run["run_id"], "start": run.get("start_time"),
+                  "trigger": run.get("trigger"), **state(run)}))
+              for task in run.get("tasks", []):
+                  report = {"task": task.get("task_key"), **state(task)}
+                  if report["result_state"] == "SUCCESS":
+                      try:
+                          output = get(f'runs/get-output?run_id={task["run_id"]}')
+                          data = json.loads(output.get("notebook_output", {}).get("result", "{}"))
+                          report.update({key: data[key] for key in fields if key in data})
+                          if isinstance(data.get("development_candidates"), list):
+                              report["candidate_count"] = len(data["development_candidates"])
+                      except HTTPError as exc:
+                          report["output_http_status"] = exc.code
+                      except (ValueError, TypeError):
+                          report["output_unavailable"] = True
+                  print("NATIVE_TASK", json.dumps(report))
+          PY
