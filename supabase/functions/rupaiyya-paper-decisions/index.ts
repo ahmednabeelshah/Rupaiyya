@@ -41,13 +41,14 @@ Deno.serve(async(req)=>{
         return reply(400, {error:"invalid_ids"});
       const query = "signal_id=in.("+ids.join(",")+")";
       const uid = new URLSearchParams({firebase_uid:"eq."+payload.sub}).toString();
-      const [plans, decisions, positions] = await Promise.all([
+      const [plans, decisions, positions, outcomes] = await Promise.all([
         request("rupaiyya_paper_plans?select=signal_id,expires_at&"+query),
         request("rupaiyya_paper_decisions?select=signal_id,decision&"+uid+"&"+query),
         request("rupaiyya_paper_positions?select=*&"+uid+"&"+query),
+        request("rupaiyya_paper_outcomes?select=signal_id,closed_at,close_reason,realized_r,net_return_pct&"+uid+"&"+query),
       ]);
-      if (![plans, decisions, positions].every(r=>r.ok)) return reply(503,{error:"unavailable"});
-      return reply(200,{plans:await plans.json(), decisions:await decisions.json(), positions:await positions.json()});
+      if (![plans, decisions, positions, outcomes].every(r=>r.ok)) return reply(503,{error:"unavailable"});
+      return reply(200,{plans:await plans.json(), decisions:await decisions.json(), positions:await positions.json(), outcomes:await outcomes.json()});
     }
     const raw = await req.text();
     if (raw.length > 1024) return reply(413,{error:"request_too_large"});
