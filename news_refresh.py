@@ -14,7 +14,7 @@ from firebase_admin import credentials, firestore
 import requests
 
 
-FEEDS = {'CoinDesk': 'https://www.coindesk.com/arc/outboundfeeds/rss/', 'Cointelegraph': 'https://cointelegraph.com/rss', 'Decrypt': 'https://decrypt.co/feed/', 'CryptoSlate': 'https://cryptoslate.com/feed/'}
+FEEDS = {'CoinDesk': 'https://www.coindesk.com/arc/outboundfeeds/rss/', 'Cointelegraph': 'https://cointelegraph.com/rss', 'Decrypt': 'https://decrypt.co/feed/', 'CryptoSlate': 'https://cryptoslate.com/feed/', 'The Block': 'https://www.theblock.co/rss.xml'}
 
 
 def impact(title):
@@ -42,7 +42,7 @@ def fetch_feed(source, url, now):
                 published = int(parsedate_to_datetime(item.findtext("pubDate")).timestamp())
             except (TypeError, ValueError, OverflowError):
                 continue
-            if not title or not link.startswith("https://") or published <= 0 or published > now + 300:
+            if not title or not link.startswith("https://") or published < now - 172800 or published > now + 300:
                 continue
             label = impact(title)
             articles.append({
@@ -73,13 +73,17 @@ def main():
     db = firestore.client(app=app)
     ref = db.collection("app_state").document("news")
     previous = ref.get().to_dict() or {}
-    if json.loads(previous.get("json") or "{}").get("classifier_version") == "v2" and 0 <= now-int(previous.get("updated_at") or 0)<600:
+    try:
+        previous_payload = json.loads(previous.get("json") or "{}")
+    except (TypeError, ValueError):
+        previous_payload = {}
+    if isinstance(previous_payload, dict) and previous_payload.get("classifier_version") == "v2" and 0 <= now-int(previous.get("updated_at") or 0)<300:
         print("News refresh not yet due")
         return
     with ThreadPoolExecutor(max_workers=len(FEEDS)) as pool:
         batches = list(pool.map(lambda pair: fetch_feed(*pair, now), FEEDS.items()))
     incoming = [article for batch in batches for article in batch]
-    old = ref.get().to_dict() or {}
+    old = previous
     if not incoming:
         try:
             payload = json.loads(old.get("json", "{}"))
