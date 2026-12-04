@@ -26,4 +26,4 @@ jobs:
         run: |
           supabase link --project-ref tzdttlynhakorlvremwt
           supabase db push --remote --yes
-          supabase functions deploy rupaiyya-paper-decisions --no-verify-jwt
+          supabase functions deploy rupaiyya-paper-decisions --no-verify-jwt --yes
