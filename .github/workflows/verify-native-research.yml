@@ -1,0 +1,36 @@
+name: Verify native research execution
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/verify-native-research.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+      DATABRICKS_HOST: https://dbc-9c4a24bf-9a4b.cloud.databricks.com
+    steps:
+      - name: Read native job and its latest runs
+        run: |
+          python3 - <<'PY'
+          import json,os,time
+          from urllib.request import Request,urlopen
+          job="103395879098863"
+          def get(path):
+              with urlopen(Request(os.environ["DATABRICKS_HOST"]+"/api/2.2/jobs/"+path,
+                    headers={"Authorization":"Bearer "+os.environ["DATABRICKS_TOKEN"]}),timeout=20) as f:
+                  return json.load(f)
+          settings=get("get?job_id="+job)["settings"]
+          print("SCHEDULE", json.dumps(settings["schedule"]))
+          for _ in range(5):
+              runs=get("runs/list?job_id="+job+"&limit=5").get("runs",[])
+              if runs: break
+              time.sleep(10)
+          for run in runs:
+              print("NATIVE_RUN", json.dumps({k:run.get(k) for k in ("run_id","trigger","state","run_page_url","start_time")}))
+          if not runs: print("NO_RUN_YET")
+          PY
