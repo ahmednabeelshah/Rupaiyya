@@ -61,6 +61,28 @@ def self_test():
     s=payload({**d,"candidate_side":"SHORT"},q,now); assert float(s["sl"])>float(s["entry"])>float(s["tp1"])>float(s["tp2"])
     print("COMPOSITE_ALERT_SELF_TEST_PASS")
 
+def publish_plans(plans):
+    if not plans: return
+    from datetime import datetime, timezone
+    from urllib.request import Request, urlopen
+    key = os.environ.get("SUPABASE_SECRET_KEY", "")
+    url = os.environ.get("SUPABASE_URL", "").rstrip("/")
+    if not key or url != "https://tzdttlynhakorlvremwt.supabase.co": return
+    rows = [{"signal_id": d["signal_id"], "symbol": d["symbol"], "side": d["side"],
+             **{k: d[k] for k in ("entry", "sl", "tp1", "tp2", "source_mode", "source_status")},
+             "expires_at": datetime.fromtimestamp(int(d["expires_at_ms"]) / 1000, timezone.utc).isoformat()}
+            for d in plans]
+    headers = {"apikey": key, "Content-Type": "application/json",
+               "Prefer": "resolution=ignore-duplicates,return=minimal"}
+    if not key.startswith("sb_secret_"): headers["Authorization"] = "Bearer " + key
+    try:
+        with urlopen(Request(url+"/rest/v1/rupaiyya_paper_plans?on_conflict=signal_id",
+                            data=json.dumps(rows).encode(), headers=headers), timeout=10) as response:
+            print("PAPER_PLAN_PUBLISH_ACCEPTED", len(rows))
+    except Exception as exc:
+        print("PAPER_PLAN_PUBLISH_FAILED", type(exc).__name__)
+
+
 def main():
     self_test()
     import firebase_admin
@@ -87,6 +109,9 @@ def main():
         prior=ref.get().to_dict() or {}
         bar=feed.get("completed_bar")
         seen=dict(prior.get("sent") or {}) if prior.get("completed_bar")==bar and prior.get("id_schema")==2 else {}
+        plans = [data for d in candidates
+                 if (data := payload(d, quotes.get(d.get("coin","")+"USDT") or {}, now))]
+        publish_plans(list({d["signal_id"]: d for d in plans}.values()))
         new=updated=failed=0
         for d in candidates:
             coin=d.get("coin",""); q=quotes.get(coin+"USDT")
