@@ -1,0 +1,28 @@
+name: Verify Firebase staging authentication
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/firebase-auth-probe-test.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Confirm staging endpoint rejects unauthorized clients
+        run: |
+          python3 - <<'PY'
+          import urllib.request,urllib.error,json
+          url="https://tzdttlynhakorlvremwt.supabase.co/functions/v1/firebase-auth-probe"
+          for label,headers in [("missing",{}),("malformed",{"Authorization":"Bearer invalid"})]:
+              try:
+                  with urllib.request.urlopen(urllib.request.Request(url,headers=headers),timeout=20) as r:
+                      raise RuntimeError("Unauthorized request unexpectedly accepted")
+              except urllib.error.HTTPError as e:
+                  assert e.code==401, f"Unexpected status {e.code}"
+                  assert json.loads(e.read()).get("authenticated") is False
+                  print("AUTH_PROBE_REJECTED",label,401)
+          print("AUTH_NEGATIVE_TESTS_PASSED")
+          PY
