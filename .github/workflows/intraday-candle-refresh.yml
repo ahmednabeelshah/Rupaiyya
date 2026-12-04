@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
     paths:
-      - '.github/workflows/intraday-candle-refresh.yml'
       - 'databricks/refresh_multivenue_intraday.py'
 permissions:
   contents: read
@@ -49,7 +48,7 @@ jobs:
               "git_source":{"git_url":"https://github.com/"+os.environ["GITHUB_REPOSITORY"],"git_provider":"gitHub","git_commit":os.environ["GITHUB_SHA"]},
               "tasks":[{"task_key":"refresh_intraday","timeout_seconds":1800,"max_retries":0,
                         "notebook_task":{"notebook_path":"databricks/refresh_multivenue_intraday.py","source":"GIT",
-                                         "base_parameters":{"request_limit":"450"}}}]}
+                                         "base_parameters":{"request_limit":"900"}}}]}
           if matches:
               job=matches[0]
               if job.get("settings",{}).get("tags",{}).get("owner_marker")!=marker:
@@ -64,7 +63,8 @@ jobs:
           assert actual["max_concurrent_runs"]==1
           assert actual["git_source"]["git_commit"]==os.environ["GITHUB_SHA"]
           print("NATIVE_SCHEDULE_VERIFIED",job_id,actual["schedule"], flush=True)
-          if not matches:
-              launch = api("run-now", {"job_id": job_id, "job_parameters": {"request_limit": "30"}})
-              print("INITIAL_CANDLE_RUN", launch["run_id"], flush=True)
+          active = api("runs/list?" + urlencode({"job_id": job_id, "active_only": "true", "limit": 1}))
+          if not active.get("runs"):
+              launch = api("run-now", {"job_id": job_id})
+              print("CATCHUP_CANDLE_RUN", launch["run_id"], flush=True)
           PY
