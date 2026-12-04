@@ -6,7 +6,8 @@ import os
 import time
 from datetime import datetime, timezone
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen\nfrom urllib.error import HTTPError
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
 
 ENTRY_COST = 0.00045
 EXIT_COST = 0.00165
