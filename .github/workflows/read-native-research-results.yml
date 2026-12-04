@@ -35,7 +35,8 @@ jobs:
           fields = ("status", "scope", "batch", "batch_number", "rules_tested", "snapshot",
                     "snapshot_rows", "snapshot_markets", "files_added", "files_pending",
                     "archive_errors", "catalog_markets", "markets", "checkpoint_replay")
-          jobs = {"native_catalog_and_residual": 103395879098863, "independent_sweep": 281667550631480}
+          jobs = {"native_catalog_and_residual": 103395879098863, "independent_sweep": 281667550631480,
+                  "intraday_catchup": 369873103826978}
           for label, job_id in jobs.items():
               schedule = get(f"get?job_id={job_id}")["settings"].get("schedule", {})
               print("NATIVE_SCHEDULE", json.dumps({"job": label, **schedule}))
@@ -51,6 +52,10 @@ jobs:
                               output = get(f'runs/get-output?run_id={task["run_id"]}')
                               data = json.loads(output.get("notebook_output", {}).get("result", "{}"))
                               report.update({key: data[key] for key in fields if key in data})
+                              if label == "intraday_catchup":
+                                  results = data.get("results", {})
+                                  report["intervals"] = results.get("intervals", [])
+                                  report["per_venue"] = results.get("per_venue", {})
                               if isinstance(data.get("development_candidates"), list):
                                   report["candidate_count"] = len(data["development_candidates"])
                               if task.get("task_key") == "sweep_reclaim" and isinstance(data.get("results"), dict):
