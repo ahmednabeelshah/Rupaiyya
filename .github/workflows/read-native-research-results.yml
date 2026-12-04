@@ -34,24 +34,28 @@ jobs:
 
           fields = ("status", "scope", "batch", "batch_number", "rules_tested", "snapshot",
                     "snapshot_rows", "snapshot_markets", "files_added", "files_pending",
-                    "archive_errors", "catalog_markets", "markets")
-          runs = get("runs/list?job_id=103395879098863&limit=8").get("runs", [])
-          for entry in runs:
-              run = get(f'runs/get?run_id={entry["run_id"]}')
-              print("NATIVE_RUN", json.dumps({"id": run["run_id"], "start": run.get("start_time"),
-                  "trigger": run.get("trigger"), **state(run)}))
-              for task in run.get("tasks", []):
-                  report = {"task": task.get("task_key"), **state(task)}
-                  if report["result_state"] == "SUCCESS":
-                      try:
-                          output = get(f'runs/get-output?run_id={task["run_id"]}')
-                          data = json.loads(output.get("notebook_output", {}).get("result", "{}"))
-                          report.update({key: data[key] for key in fields if key in data})
-                          if isinstance(data.get("development_candidates"), list):
-                              report["candidate_count"] = len(data["development_candidates"])
-                      except HTTPError as exc:
-                          report["output_http_status"] = exc.code
-                      except (ValueError, TypeError):
-                          report["output_unavailable"] = True
-                  print("NATIVE_TASK", json.dumps(report))
+                    "archive_errors", "catalog_markets", "markets", "checkpoint_replay")
+          jobs = {"native_catalog_and_residual": 103395879098863, "independent_sweep": 281667550631480}
+          for label, job_id in jobs.items():
+              schedule = get(f"get?job_id={job_id}")["settings"].get("schedule", {})
+              print("NATIVE_SCHEDULE", json.dumps({"job": label, **schedule}))
+              runs = get(f"runs/list?job_id={job_id}&limit=4").get("runs", [])
+              for entry in runs:
+                  run = get(f'runs/get?run_id={entry["run_id"]}')
+                  print("NATIVE_RUN", json.dumps({"job": label, "id": run["run_id"], "start": run.get("start_time"),
+                      "trigger": run.get("trigger"), **state(run)}))
+                  for task in run.get("tasks", []):
+                      report = {"job": label, "task": task.get("task_key"), **state(task)}
+                      if report["result_state"] == "SUCCESS":
+                          try:
+                              output = get(f'runs/get-output?run_id={task["run_id"]}')
+                              data = json.loads(output.get("notebook_output", {}).get("result", "{}"))
+                              report.update({key: data[key] for key in fields if key in data})
+                              if isinstance(data.get("development_candidates"), list):
+                                  report["candidate_count"] = len(data["development_candidates"])
+                          except HTTPError as exc:
+                              report["output_http_status"] = exc.code
+                          except (ValueError, TypeError):
+                              report["output_unavailable"] = True
+                      print("NATIVE_TASK", json.dumps(report))
           PY
