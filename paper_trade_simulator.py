@@ -7,7 +7,6 @@ import time
 from datetime import datetime, timezone
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
-from urllib.error import HTTPError
 
 ENTRY_COST = 0.00045
 EXIT_COST = 0.00165
@@ -25,10 +24,12 @@ class PaperStore:
         self.url = os.environ["SUPABASE_URL"].rstrip("/")
         if self.url != PROJECT_URL:
             raise ValueError("Unexpected Supabase project")
-        self.headers = {"apikey": self.key, "Content-Type": "application/json", "Accept": "application/json"}
-        self.headers["Authorization"] = "Bearer " + self.key
-        if not self.key.startswith("sb_secret_"):
-            self.headers["Authorization"] = "Bearer " + self.key
+        self.headers = {
+            "apikey": self.key,
+            "Authorization": "Bearer " + self.key,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
 
     def request(self, path, params=None, body=None):
         url = self.url + "/rest/v1/" + path
@@ -200,13 +201,19 @@ def main():
         prices = json.loads((doc.to_dict() or {}).get("json") or "{}")
         quotes = {q["symbol"]: q for q in prices.get("prices", [])} if prices.get("mode") == "REFERENCE_ONLY" else {}
         now_ms = time.time_ns() // 1_000_000
+        positions = store.pending()
         counts = {}
-        for position in store.pending():
+        for position in positions:
             plan = store.one("rupaiyya_paper_plans", position["signal_id"])
             events = store.events(position["signal_id"], position["firebase_uid"])
             event = advance(store, position, plan, events, quote_for(plan, quotes, now_ms), now_ms)
             counts[event] = counts.get(event, 0) + 1
-        print("PAPER_SIMULATOR", json.dumps(counts, sort_keys=True))
+        print("PAPER_SIMULATOR_PENDING", len(positions))
+        for event in ("entry", "tp1", "sl", "tp2", "close", "expired",
+                      "open", "waiting_for_quote", "waiting_for_new_quote"):
+            print("PAPER_SIMULATOR_" + event.upper(), counts.get(event, 0))
+        print("PAPER_SIMULATOR_RESULT", "positions=" + str(len(positions)),
+              "events=" + str(sum(counts.values())))
     finally:
         firebase_admin.delete_app(app)
 
