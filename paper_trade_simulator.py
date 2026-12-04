@@ -159,6 +159,31 @@ def self_test():
     assert returns(plan, 100, 101.2, 100.6)[1] > 0
     assert quote_for({"symbol": "BTCUSDT"}, {"BTCUSDT": {"market_type": "FUTURES", "price": 100,
         "received_at": 1000, "venues": ["A", "B", "C"]}}, 1000)
+    class Recorder:
+        def __init__(self):
+            self.calls = []
+
+        def record(self, *args):
+            self.calls.append(args)
+
+    store = Recorder()
+    position = {"signal_id": "example", "firebase_uid": "user", "state": "armed"}
+    plan["expires_at"] = timestamp(500_000)
+    armed = {"armed": {"event_at": timestamp(100_000), "details": {}}}
+    quote = {"price": 100, "received_at": 101_000, "venues": ["A", "B", "C"]}
+    assert advance(store, position, plan, armed, quote, 101_000) == "entry"
+    assert store.calls[-1][1] == "entry"
+    position["state"] = "open"
+    entered = {**armed, "entry": {"event_at": timestamp(101_000), "details": {"price": 100, "quote_at": 101_000}}}
+    assert advance(store, position, plan, entered, quote, 102_000) == "waiting_for_new_quote"
+    quote = {**quote, "price": 100.7, "received_at": 103_000}
+    assert advance(store, position, plan, entered, quote, 103_000) == "tp1"
+    assert store.calls[-1][3]["fraction_closed"] == 0.5
+    entered["tp1"] = {"event_at": timestamp(103_000), "details": {"price": 100.7, "quote_at": 103_000}}
+    quote = {**quote, "price": 99.3, "received_at": 104_000}
+    assert advance(store, position, plan, entered, quote, 104_000) == "sl"
+    assert store.calls[-1][4] is not None and store.calls[-1][5] is not None
+    assert advance(store, {**position, "state": "armed"}, plan, armed, None, 500_000) == "expired"
     print("PAPER_SIMULATOR_SELF_TEST_PASS")
 
 
