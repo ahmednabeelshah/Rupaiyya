@@ -24,7 +24,8 @@ class PaperStore:
         self.url = os.environ["SUPABASE_URL"].rstrip("/")
         if self.url != PROJECT_URL:
             raise ValueError("Unexpected Supabase project")
-        self.headers = {"apikey": self.key, "Content-Type": "application/json"}
+        self.headers = {"apikey": self.key, "Content-Type": "application/json", "Accept": "application/json"}
+        self.headers["Authorization"] = "Bearer " + self.key
         if not self.key.startswith("sb_secret_"):
             self.headers["Authorization"] = "Bearer " + self.key
 
