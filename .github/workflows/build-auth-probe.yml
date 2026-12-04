@@ -1,0 +1,90 @@
+name: Build isolated Rupaiyya login test APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'staging/auth-probe/**'
+      - '.github/workflows/build-auth-probe.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Extract isolated staging project
+        run: unzip -q android-source.zip -d build-source
+      - name: Prepare isolated package and public Firebase client configuration
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import json, shutil, xml.etree.ElementTree as ET
+          app=Path("build-source/rupaiyya/android/app")
+          cfg=json.loads((app/"google-services.json").read_text())
+          client=next(c for c in cfg["client"] if c["client_info"]["android_client_info"]["package_name"]=="app.rupaiyya")
+          root=app/"src/authProbe"
+          kotlin=root/"java/app/rupaiyya/authprobe"
+          kotlin.mkdir(parents=True,exist_ok=True)
+          shutil.copyfile("staging/auth-probe/ProbeActivity.kt",kotlin/"ProbeActivity.kt")
+          resources=ET.Element("resources")
+          for name,value in {"firebase_project":cfg["project_info"]["project_id"],"firebase_app":client["client_info"]["mobilesdk_app_id"],"firebase_api_key":client["api_key"][0]["current_key"]}.items():
+              ET.SubElement(resources,"string",name=name).text=value
+          (root/"res/values").mkdir(parents=True,exist_ok=True)
+          ET.ElementTree(resources).write(root/"res/values/probe_firebase.xml",encoding="utf-8",xml_declaration=True)
+          (root/"AndroidManifest.xml").write_text("""<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+          <uses-permission android:name="android.permission.INTERNET"/>
+          <application android:allowBackup="false" android:usesCleartextTraffic="false" android:label="Rupaiyya Login Test" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+          <activity android:name=".ProbeActivity" android:exported="true">
+          <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+          </activity></application></manifest>""")
+          (app/"build.gradle.kts").write_text("""plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "app.rupaiyya.authprobe"
+              compileSdk = 35
+              defaultConfig {
+                  applicationId = "app.rupaiyya.authprobe"
+                  minSdk = 26
+                  targetSdk = 35
+                  versionCode = 1
+                  versionName = "1.0-staging"
+              }
+              sourceSets.getByName("main").setRoot("src/authProbe")
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          dependencies {
+              implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+              implementation("com.google.firebase:firebase-auth")
+              implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+              implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
+              implementation("com.squareup.okhttp3:okhttp:4.12.0")
+          }
+          """)
+          PY
+      - name: Build signed staging debug APK
+        working-directory: build-source/rupaiyya/android
+        run: bash ./gradlew --no-daemon --max-workers=2 :app:assembleDebug
+      - name: Verify package and signature
+        run: |
+          APK=build-source/rupaiyya/android/app/build/outputs/apk/debug/app-debug.apk
+          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$BUILD_TOOLS/aapt" dump badging "$APK" | grep -F "package: name='app.rupaiyya.authprobe'"
+          "$BUILD_TOOLS/apksigner" verify "$APK"
+          cp "$APK" Rupaiyya-Login-Test.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Rupaiyya-Login-Test
+          path: Rupaiyya-Login-Test.apk
+          if-no-files-found: error
