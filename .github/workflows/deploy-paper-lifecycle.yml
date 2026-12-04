@@ -1,0 +1,29 @@
+name: Deploy Rupaiyya paper lifecycle to Supabase
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-paper-lifecycle-deploy
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Require project deployment credentials
+        run: |
+          test -n "$SUPABASE_ACCESS_TOKEN" || (echo 'Missing GitHub secret SUPABASE_ACCESS_TOKEN' && exit 1)
+          test -n "$SUPABASE_DB_PASSWORD" || (echo 'Missing GitHub secret SUPABASE_DB_PASSWORD' && exit 1)
+      - name: Link, apply migrations, deploy gateway
+        run: |
+          supabase link --project-ref tzdttlynhakorlvremwt --password "$SUPABASE_DB_PASSWORD"
+          supabase db push
+          supabase functions deploy rupaiyya-paper-decisions --no-verify-jwt
