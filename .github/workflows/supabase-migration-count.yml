@@ -1,0 +1,58 @@
+name: Count remaining Supabase migration records
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/supabase-migration-count.yml']
+permissions:
+  contents: read
+jobs:
+  count:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      SUPABASE_URL: https://tzdttlynhakorlvremwt.supabase.co
+      SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+      FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install firebase-admin==6.6.0 requests==2.32.3
+      - name: Count beyond each migration checkpoint
+        run: |
+          python - <<'PY'
+          import os,json,math
+          from supabase_migrate_firestore import api,COLLECTIONS,PAGE,MAX_PAGES
+          import firebase_admin
+          from firebase_admin import credentials,firestore
+          from google.cloud.firestore_v1 import aggregation
+          from google.api_core.exceptions import ResourceExhausted
+          progress={r["collection"]:r for r in api("GET","rupaiyya_migration_progress",params={"select":"collection,cursor_id,scanned,inserted,completed"})}
+          app=firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["FIREBASE_SA_JSON"])))
+          db=firestore.client(app=app)
+          pending={}; pages=0
+          try:
+              for name in COLLECTIONS:
+                  state=progress.get(name,{})
+                  if state.get("completed"): continue
+                  col=db.collection(name)
+                  q=col.order_by("__name__")
+                  cursor=state.get("cursor_id")
+                  if cursor is not None: q=q.start_after({"__name__":col.document(cursor)})
+                  aq=aggregation.AggregationQuery(q)
+                  aq.count(alias="remaining")
+                  n=int(aq.get(timeout=30,retry=None)[0][0].value)
+                  pending[name]=n
+                  pages+=n//PAGE+1
+              result={"remaining":pending,"total_remaining":sum(pending.values()),
+                  "minimum_reruns":math.ceil(pages/MAX_PAGES),"migrated":sum(r.get("inserted",0) for r in progress.values()),
+                  "note":"Snapshot count; byte-limited pages and concurrent source writes can increase reruns"}
+              print("MIGRATION_COUNT",json.dumps(result),flush=True)
+          except ResourceExhausted:
+              print("COUNT_BLOCKED_FIRESTORE_QUOTA",flush=True)
+              raise SystemExit(1)
+          finally:
+              firebase_admin.delete_app(app)
+          PY
