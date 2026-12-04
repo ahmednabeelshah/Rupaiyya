@@ -6,7 +6,7 @@ import re
 import time
 
 # Legacy 5m paper-display distances, not calibrated to the hourly composite.
-# These hypothetical levels are expressly TEST ONLY; no execution or promotion.
+# These hypothetical levels retain research provenance; no execution or promotion.
 SL_PCT, TP1_PCT, TP2_PCT = .006, .006, .012
 MAX_QUOTE_AGE_MS = 120_000
 
@@ -36,9 +36,10 @@ def payload(candidate, quote, now_ms, previously_sent=False):
     if len(set(quote.get("venues", [])) & set(candidate.get("venues", []))) < 3:
         return None
     sign = 1 if side == "LONG" else -1
-    return {"type": "SIGNAL_PRICE_UPDATE" if previously_sent else "TEST_SIGNAL",
-            "signal_id": "TEST_" + identifier, "symbol": coin+"USDT", "side": side,
-            "market_type": "FUTURES", "coin_name": "Composite paper · unvalidated",
+    return {"type": "SIGNAL_PRICE_UPDATE" if previously_sent else "NEW_SIGNAL",
+            "signal_id": identifier, "symbol": coin+"USDT", "side": side,
+            "market_type": "FUTURES", "source_mode": candidate["mode"],
+            "source_status": candidate["status"], "execution_allowed": "false",
             "entry": str(entry), "sl": str(entry*(1-sign*SL_PCT)),
             "tp1": str(entry*(1+sign*TP1_PCT)), "tp2": str(entry*(1+sign*TP2_PCT)),
             "current_price": str(current), "quote_at": str(int(at)),
@@ -51,7 +52,7 @@ def self_test():
        "venue_count":3,"venues":["A","B","C"],"reference_price":100.,"expires_at":now/1000+300}
     q={"symbol":"BTCUSDT","market_type":"FUTURES","price":101.,"received_at":now,
        "venues":["A","B","C"]}
-    a=payload(d,q,now); assert a and a["type"]=="TEST_SIGNAL" and a["signal_id"].startswith("TEST_")
+    a=payload(d,q,now); assert a and a["type"]=="NEW_SIGNAL" and a["signal_id"]==d["id"] and a["source_status"]=="PAPER_UNVALIDATED"
     b=payload(d,q,now,True); assert b["type"]=="SIGNAL_PRICE_UPDATE" and a["signal_id"]==b["signal_id"]
     assert payload(d,{**q,"received_at":now-120001},now) is None
     assert payload(d,{**q,"venues":["A","B"]},now) is None
@@ -85,7 +86,7 @@ def main():
         ref=state.document("composite_paper_notification_checkpoint")
         prior=ref.get().to_dict() or {}
         bar=feed.get("completed_bar")
-        seen=dict(prior.get("sent") or {}) if prior.get("completed_bar")==bar else {}
+        seen=dict(prior.get("sent") or {}) if prior.get("completed_bar")==bar and prior.get("id_schema")==2 else {}
         new=updated=failed=0
         for d in candidates:
             coin=d.get("coin",""); q=quotes.get(coin+"USDT")
@@ -107,7 +108,7 @@ def main():
                 failed+=1
                 print("COMPOSITE_ALERT_SEND_ERROR",type(e).__name__)
         if new or updated:
-            ref.set({"completed_bar":bar,"sent":seen,"updated_at":int(time.time())})
+            ref.set({"completed_bar":bar,"id_schema":2,"sent":seen,"updated_at":int(time.time())})
         print("COMPOSITE_ALERTS",json.dumps({"mode":"TEST_ONLY_PAPER","candidates":len(candidates),"new_fcm_accepted":new,"updated_fcm_accepted":updated,"failed":failed,"production_signal_writes":0}))
     finally:
         firebase_admin.delete_app(app)
