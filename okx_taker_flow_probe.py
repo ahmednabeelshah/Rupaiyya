@@ -98,7 +98,11 @@ def record_shadow(db, latest, markets, observed_ms):
 
     cutoff = observed_ms // BAR_MS * BAR_MS
     pending = {}
-    recent = decisions.where(filter=FieldFilter("entry_bar_ms", ">=", cutoff - 96 * BAR_MS))
+    # Revisit three newly mature buckets; recover the full window every six hours.
+    recovery = cutoff % (6 * 60 * 60 * 1000) < 3 * BAR_MS
+    oldest = cutoff - (96 if recovery else HOLD_BARS + 3) * BAR_MS
+    recent = decisions.where(filter=FieldFilter("entry_bar_ms", ">=", oldest)).where(
+        filter=FieldFilter("entry_bar_ms", "<=", cutoff - HOLD_BARS * BAR_MS))
     for doc in recent.stream(timeout=20):
         row = doc.to_dict()
         if row["version"] == VERSION and row["side"] in ("LONG", "SHORT") and row["entry_bar_ms"] + HOLD_BARS * BAR_MS <= cutoff:
