@@ -165,7 +165,6 @@ def main():
     health=db.collection("app_state").document("composite_scanner_health")
     prior=health.get().to_dict() or {}
     if prior.get("completed_bar")==latest and prior.get("status")=="PAPER_READY":
-        publish_app_paper_feed(db,latest)
         print("Already completed closed hour",latest,flush=True); return
     cat=db.collection("app_state").document("catalogue").get().to_dict() or {}
     if not 0<=now-float(cat.get("updated_at",0))<=MAX_AGE:
@@ -207,7 +206,8 @@ def main():
                     "covered_coins":len(records),"venue_counts":counts,"version":VERSION},merge=True)
         raise RuntimeError("Insufficient verified composite coverage")
     decisions=db.collection("paper_composite_decisions")
-    outcomes=db.collection("paper_composite_outcomes")
+    outcomes=db.collection("paper_composite_outcome_batches")
+    labels=[]
     writes=[]
     for coin,d in records.items():
         writes.append((decisions.document(f"{VERSION}_{latest}_{coin}"),d))
@@ -222,7 +222,21 @@ def main():
             if value is None: continue
             value.update({"coin":coin,"venue":v,"decision_id":snap.id,"version":VERSION,
                           "candidate_side":d["candidate_side"],"mode":"PAPER_RESEARCH"})
-            writes.append((outcomes.document(f"{snap.id}_{v}_{horizon}h"),value)); label_count+=1
+            labels.append({"id":f"{snap.id}_{v}_{horizon}h",**value}); label_count+=1
+    # Preserve every venue-level outcome in bounded JSON shards; legacy documents remain.
+    labels.sort(key=lambda x:x["id"])
+    shards=[]; chunk=[]; size=2
+    for row in labels:
+        encoded=json.dumps(row,allow_nan=False,separators=(",",":"))
+        length=len(encoded.encode("utf-8"))+1
+        if chunk and size+length>400000:
+            shards.append(chunk); chunk=[]; size=2
+        chunk.append(row); size+=length
+    if chunk: shards.append(chunk)
+    for i,chunk in enumerate(shards):
+        writes.append((outcomes.document(f"{VERSION}_{latest}_{i}"),
+                       {"version":VERSION,"closed_bar":latest,"part":i,"parts":len(shards),
+                        "count":len(chunk),"json":json.dumps(chunk,allow_nan=False,separators=(",",":"))}))
     # Deterministic IDs; repeated run does not create duplicate observations.
     for offset in range(0,len(writes),350):
         b=db.batch()
@@ -231,9 +245,9 @@ def main():
     summary={"status":"PAPER_READY","version":VERSION,"completed_bar":latest,"last_attempt_at":now,
              "updated_at":int(time.time()),"covered_coins":len(records),"eligible_coins":len(coins),
              "candidate_count":sum(d["candidate_side"]!="NONE" for d in records.values()),
-             "outcome_labels":label_count,"venue_counts":counts,"live_deployments":0}
-    health.set(summary,merge=True)
+             "outcome_labels":label_count,"outcome_shards":len(shards),"outcome_collection":"paper_composite_outcome_batches","venue_counts":counts,"live_deployments":0}
     publish_app_paper_feed(db,latest,records)
+    health.set(summary,merge=True)
     print("FINAL",json.dumps(summary),flush=True)
 
 if __name__=="__main__":
