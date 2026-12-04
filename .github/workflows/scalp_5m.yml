@@ -10,22 +10,43 @@ permissions:
 
 concurrency:
   group: rupaiyya-5m-scalp
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
+  quota-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    outputs:
+      allowed: ${{ steps.guard.outputs.allowed }}
+    steps:
+      - id: guard
+        shell: bash
+        run: |
+          if [ "$(date -u +%s)" -lt "$(date -u -d '2026-12-04 08:10:00 UTC' +%s)" ]; then
+            echo 'allowed=false' >> "$GITHUB_OUTPUT"
+            echo 'PAUSED_FIRESTORE_QUOTA: resume after 13:40 IST; no scanner calls made.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'allowed=true' >> "$GITHUB_OUTPUT"
+          fi
   composite_paper_refresh:
-    needs: public_market_refresh
+    needs: [quota-guard, public_market_refresh]
+    if: needs.quota-guard.outputs.allowed == 'true'
     uses: ./.github/workflows/composite_paper.yml
     secrets: inherit
 
   public_market_refresh:
+    needs: quota-guard
+    if: needs.quota-guard.outputs.allowed == 'true'
     uses: ./.github/workflows/market_refresh.yml
     secrets: inherit
   public_news_refresh:
+    needs: quota-guard
+    if: needs.quota-guard.outputs.allowed == 'true'
     uses: ./.github/workflows/news_refresh.yml
     secrets: inherit
   run-scanner:
-    needs: public_market_refresh
+    needs: [quota-guard, public_market_refresh]
+    if: needs.quota-guard.outputs.allowed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
