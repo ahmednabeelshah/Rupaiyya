@@ -1,0 +1,27 @@
+name: Migrate Firestore backend data to Supabase
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/supabase-migrate.yml']
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-supabase-migration
+  cancel-in-progress: false
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      SUPABASE_URL: https://tzdttlynhakorlvremwt.supabase.co
+      SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+      FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: pip install firebase-admin==6.6.0 requests==2.32.3
+      - run: python supabase_migrate_firestore.py
