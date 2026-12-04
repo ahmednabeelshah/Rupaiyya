@@ -25,4 +25,6 @@ jobs:
       - name: Refresh news
         env:
           FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
+          SUPABASE_URL: https://tzdttlynhakorlvremwt.supabase.co
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
         run: python news_refresh.py
