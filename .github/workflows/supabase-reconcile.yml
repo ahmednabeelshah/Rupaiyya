@@ -43,12 +43,14 @@ jobs:
                   target=int(response.headers["Content-Range"].rsplit("/",1)[1])
                   query=col.order_by("__name__").limit(250 if name in ("app_state","signals") else 5)
                   checked=missing=changed=0
-                  for row in query.stream(retry=None,timeout=30):
+                  rows=list(query.stream(retry=None,timeout=30))
+                  for row in rows:
                       records=api("GET","rupaiyya_documents",params={"collection":"eq."+name,"document_id":"eq."+row.id,"select":"payload"})
                       checked+=1
                       if not records: missing+=1
                       elif records[0]["payload"]!=encode(row.to_dict()): changed+=1
                   report.append(dict(collection=name,source=source,target=target,delta=source-target,checked=checked,missing=missing,changed=changed))
+                  print("RECONCILIATION_COLLECTION",json.dumps(report[-1]),flush=True)
               print("RECONCILIATION_RESULT",json.dumps(report),flush=True)
           except ResourceExhausted:
               print("RECONCILIATION_BLOCKED_FIRESTORE_QUOTA",flush=True)
