@@ -41,7 +41,7 @@ jobs:
                   response=session.get(URL+"rupaiyya_documents",params={"collection":"eq."+name,"select":"document_id","limit":1},headers={"Prefer":"count=exact"},timeout=30)
                   if not response.ok: raise RuntimeError(f"Target count failed HTTP {response.status_code}")
                   target=int(response.headers["Content-Range"].rsplit("/",1)[1])
-                  query=col.order_by("__name__",direction=firestore.Query.DESCENDING).limit(250 if name in ("app_state","signals") else 5)
+                  query=col.order_by("__name__").limit(250 if name in ("app_state","signals") else 5)
                   checked=missing=changed=0
                   for row in query.stream(retry=None,timeout=30):
                       records=api("GET","rupaiyya_documents",params={"collection":"eq."+name,"document_id":"eq."+row.id,"select":"payload"})
