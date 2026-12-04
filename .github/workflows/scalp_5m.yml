@@ -95,4 +95,26 @@ jobs:
       - name: Publish experimental per-coin alerts only
         env:
           FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
+          SUPABASE_URL: https://tzdttlynhakorlvremwt.supabase.co
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
         run: python composite_paper_alerts.py
+
+  paper-position-lifecycle:
+    needs: [quota-guard, run-scanner]
+    if: needs.quota-guard.outputs.allowed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install firebase-admin==6.6.0
+      - name: Validate paper outcome logic
+        run: python paper_trade_simulator.py --self-test
+      - name: Advance approved paper positions
+        env:
+          FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
+          SUPABASE_URL: https://tzdttlynhakorlvremwt.supabase.co
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+        run: python paper_trade_simulator.py
