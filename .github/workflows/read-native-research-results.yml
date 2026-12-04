@@ -53,6 +53,9 @@ jobs:
                               report.update({key: data[key] for key in fields if key in data})
                               if isinstance(data.get("development_candidates"), list):
                                   report["candidate_count"] = len(data["development_candidates"])
+                              if task.get("task_key") == "sweep_reclaim" and isinstance(data.get("results"), dict):
+                                  report["validation_metrics"] = {name: result.get("VALIDATION")
+                                                                  for name, result in data["results"].items()}
                           except HTTPError as exc:
                               report["output_http_status"] = exc.code
                           except (ValueError, TypeError):
