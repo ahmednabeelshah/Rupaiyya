@@ -20,10 +20,13 @@ jobs:
           import os,json
           from urllib.request import Request,urlopen
           key=os.environ.get("SUPABASE_SECRET_KEY","")
-          if not key.startswith("sb_secret_"):
-              raise SystemExit("Configure a Supabase server secret key in repository Actions secrets")
+          key=key.strip()
+          if not key:
+              raise SystemExit("SUPABASE_SECRET_KEY is missing or empty")
+          if not (key.startswith("sb_secret_") or key.count(".")==2):
+              raise SystemExit("Secret key format is not supported; use secret or legacy service_role key")
           req=Request(os.environ["SUPABASE_URL"]+"/rest/v1/rupaiyya_documents?select=document_id&limit=1",
-                      headers={"apikey":key,"Accept":"application/json"})
+                      headers={"apikey":key,"Accept":"application/json",**({"Authorization":"Bearer "+key} if key.count(".")==2 else {})})
           with urlopen(req,timeout=20) as response:
               assert response.status==200
               assert isinstance(json.load(response),list)
