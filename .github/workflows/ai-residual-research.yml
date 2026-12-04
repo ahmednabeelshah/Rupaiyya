@@ -1,11 +1,6 @@
 name: AI independent residual research
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ["databricks/ai_residual_research_v1.py", ".github/workflows/ai-residual-research.yml"]
-  schedule:
-    - cron: '37 * * * *'
 permissions:
   contents: read
 concurrency:
