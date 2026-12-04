@@ -35,7 +35,7 @@ jobs:
           try:
               for name in COLLECTIONS:
                   col=db.collection(name)
-                  a=aggregation.AggregationQuery(col)
+                  a=aggregation.AggregationQuery(col.order_by("__name__"))
                   a.count(alias="n")
                   source=int(a.get(retry=None,timeout=30)[0][0].value)
                   response=session.get(URL+"rupaiyya_documents",params={"collection":"eq."+name,"select":"document_id","limit":1},headers={"Prefer":"count=exact"},timeout=30)
