@@ -24,6 +24,6 @@ jobs:
           test -n "$SUPABASE_DB_PASSWORD" || (echo 'Missing GitHub secret SUPABASE_DB_PASSWORD' && exit 1)
       - name: Link, apply migrations, deploy gateway
         run: |
-          supabase link --project-ref tzdttlynhakorlvremwt --password "$SUPABASE_DB_PASSWORD"
+          supabase link --project-ref tzdttlynhakorlvremwt
           supabase db push
           supabase functions deploy rupaiyya-paper-decisions --no-verify-jwt
