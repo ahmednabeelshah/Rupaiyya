@@ -78,3 +78,21 @@ jobs:
             git add .heartbeat
             git diff --cached --quiet || (git commit -m "chore: keep-alive" && git push)
           fi
+
+  composite-paper-alerts:
+    needs: [quota-guard, run-scanner, composite_paper_refresh]
+    if: needs.quota-guard.outputs.allowed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install firebase-admin==6.6.0
+      - name: Validate paper alert payloads
+        run: python composite_paper_alerts.py --self-test
+      - name: Publish experimental per-coin alerts only
+        env:
+          FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
+        run: python composite_paper_alerts.py
