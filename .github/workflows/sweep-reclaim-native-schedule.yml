@@ -1,0 +1,68 @@
+name: Configure liquidity sweep research schedule
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/sweep-reclaim-native-schedule.yml'
+      - 'databricks/ai_sweep_reclaim_v1.py'
+permissions:
+  contents: read
+concurrency:
+  group: databricks-sweep-reclaim-scheduler
+  cancel-in-progress: false
+jobs:
+  configure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+      DATABRICKS_HOST: https://dbc-9c4a24bf-9a4b.cloud.databricks.com
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure an idempotent native scheduled research job
+        run: |
+          python3 - <<'PY'
+          import os, json, hashlib
+          from pathlib import Path
+          from urllib.request import Request,urlopen
+          from urllib.error import HTTPError
+          from urllib.parse import urlencode
+          def api(path,data=None):
+              try:
+                  with urlopen(Request(os.environ["DATABRICKS_HOST"]+"/api/2.2/jobs/"+path,
+                      data=None if data is None else json.dumps(data).encode(),
+                      headers={"Authorization":"Bearer "+os.environ["DATABRICKS_TOKEN"],"Content-Type":"application/json"}),timeout=30) as resp:
+                      return json.load(resp)
+              except HTTPError as e:
+                  raise SystemExit(f"Databricks {path.split('?')[0]} HTTP {e.code}") from None
+          name="Rupaiyya independent liquidity sweep research v1"
+          marker="rupaiyya-sweep-reclaim-v1"
+          found=api("list?"+urlencode({"name":name,"limit":25}))
+          if found.get("has_more") or found.get("next_page_token"):
+              raise RuntimeError("Ambiguous native job lookup")
+          matches=[j for j in found.get("jobs",[]) if j.get("settings",{}).get("name")==name]
+          if len(matches)>1: raise RuntimeError("Duplicate job names; stop")
+          settings={"name":name,"tags":{"owner_marker":marker},"max_concurrent_runs":1,
+              "queue":{"enabled":False},
+              "schedule":{"quartz_cron_expression":"0 0,15,30,45 * * * ?","timezone_id":"UTC","pause_status":"UNPAUSED"},
+              "git_source":{"git_url":"https://github.com/"+os.environ["GITHUB_REPOSITORY"],"git_provider":"gitHub","git_commit":os.environ["GITHUB_SHA"]},
+              "tasks":[{"task_key":"sweep_reclaim","timeout_seconds":300,"max_retries":0,
+                        "notebook_task":{"notebook_path":"databricks/ai_sweep_reclaim_v1.py","source":"GIT",
+                            "base_parameters":{"experiment_source_sha256":hashlib.sha256(
+                                Path("databricks/ai_sweep_reclaim_v1.py").read_bytes()).hexdigest()}}}]}
+          if matches:
+              job=matches[0]
+              if job.get("settings",{}).get("tags",{}).get("owner_marker")!=marker:
+                  raise RuntimeError("Existing job not owned by this controller")
+              job_id=job["job_id"]
+              api("reset",{"job_id":job_id,"new_settings":settings})
+          else:
+              job_id=api("create",settings)["job_id"]
+          actual=api("get?job_id="+str(job_id))["settings"]
+          assert actual["schedule"]["pause_status"]=="UNPAUSED"
+          assert actual["schedule"]["quartz_cron_expression"]==settings["schedule"]["quartz_cron_expression"]
+          assert actual["max_concurrent_runs"]==1
+          assert actual["git_source"]["git_commit"]==os.environ["GITHUB_SHA"]
+          print("NATIVE_SCHEDULE_VERIFIED",job_id,actual["schedule"])
+          PY
