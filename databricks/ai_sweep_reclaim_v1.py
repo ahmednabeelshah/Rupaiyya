@@ -51,7 +51,12 @@ def eligible(x):
 # Hypothesis: a 24-hour low break that closes back above that level
 # and in the upper quarter of the candle has better follow-through
 # than an unfiltered low break. Enter next open and exit six bars later.
+dbutils.widgets.text("experiment_source_sha256", "")
+source = dbutils.widgets.get("experiment_source_sha256")
 raw, snapshot = load_pilot()
+checkpoint = ROOT / (hashlib.sha256(f"{source}:{snapshot}".encode()).hexdigest() + ".json")
+if source and checkpoint.is_file():
+    finish(dict(json.loads(checkpoint.read_text()), checkpoint_replay=True))
 frames = {symbol: clean(frame) for symbol, frame in raw.items()}
 frames = {symbol: frame for symbol, frame in frames.items() if eligible(frame)}
 if not frames:
@@ -88,7 +93,10 @@ def metrics(rows):
 
 results = {name: {split: metrics([row for row in rows if row[0] == split])
                   for split in ("IS", "VALIDATION")} for name, rows in variants.items()}
-finish({"status": "BATCH_COMPLETE", "scope": "PILOT", "snapshot": snapshot,
+report = {"status": "BATCH_COMPLETE", "scope": "PILOT", "snapshot": snapshot,
         "snapshot_rows": sum(int(frame.close.notna().sum()) for frame in frames.values()),
         "snapshot_markets": len(frames), "rules_tested": len(variants), "development_candidates": [],
-        "round_trip_cost": cost, "results": results})
+        "round_trip_cost": cost, "results": results}
+if source:
+    dbutils.fs.put(str(checkpoint), json.dumps(report, allow_nan=False), False)
+finish(report)
