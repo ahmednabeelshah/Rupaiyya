@@ -5,13 +5,13 @@
 
 """Append venue-identified closed candles alongside the existing research files."""
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from io import BytesIO
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 from xml.etree import ElementTree
 from zipfile import ZipFile
 import csv
@@ -71,6 +71,31 @@ def discover(venue, exchange_class):
             listings[(kind, item["id"])] = (venue, kind, item["id"], item["symbol"], item["base"])
     return exchange, list(listings.values())
 
+def fetch_bitget_history(market, frame, cursor):
+    period = INTERVALS[frame]
+    end = min(cursor + 100 * period, AS_OF // period * period)
+    params = urlencode({"category": "SPOT" if market[1] == "spot" else "USDT-FUTURES",
+                        "symbol": market[2], "interval": frame, "limit": 100,
+                        "startTime": cursor, "endTime": end})
+    request = Request("https://api.bitget.com/api/v3/market/history-candles?" + params)
+    try:
+        with urlopen(request, timeout=9) as response:
+            payload = json.load(response)
+    except HTTPError as exc:
+        if exc.code in (403, 429, 451):
+            raise ccxt.RateLimitExceeded(f"Bitget HTTP {exc.code}") from exc
+        raise ccxt.BadRequest(f"Bitget HTTP {exc.code}") from exc
+    except (URLError, TimeoutError) as exc:
+        raise ccxt.NetworkError("Bitget history connection failed") from exc
+    finally:
+        time.sleep(0.10)
+    if payload.get("code") != "00000":
+        if str(payload.get("code")) in {"429", "40015", "40725"}:
+            raise ccxt.RateLimitExceeded("Bitget history temporarily unavailable")
+        raise ccxt.BadRequest("Bitget history returned an API error")
+    return sorted([[int(row[0]), *map(float, row[1:6])] for row in payload["data"]], key=lambda row: row[0])
+
+
 def fetch_venue(exchange, markets, last):
     rows, issues, processed, empty = [], Counter(), 0, 0
     requests = [(market, frame, last.get((*market[:3], frame), START - period) + period)
@@ -91,7 +116,8 @@ def fetch_venue(exchange, markets, last):
             continue
         processed += 1
         try:
-            bars = exchange.fetch_ohlcv(market[3], frame, since=cursor, limit=300)
+            bars = (fetch_bitget_history(market, frame, cursor) if market[0] == "bitget"
+                    else exchange.fetch_ohlcv(market[3], frame, since=cursor, limit=300))
         except (ccxt.PermissionDenied, ccxt.DDoSProtection, ccxt.RateLimitExceeded) as exc:
             issues[type(exc).__name__] += 1
             break
@@ -221,7 +247,7 @@ def collect_binance(last):
     rows, issues = [], Counter()
     # Compile before parallel archive reads to avoid simultaneous JIT startup.
     resample_archive(np.empty(0, dtype=np.int64), np.empty((0, 5), dtype=np.float64), 3)
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=16) as pool:
         futures = [(m, pool.submit(archive_bars, m[1], m[2], day)) for day, m in jobs]
         for market, future in futures:
             try:
@@ -270,8 +296,9 @@ with ThreadPoolExecutor(max_workers=len(VENUES) + 1) as pool:
             statuses[venue] = {"discovery_error": "NO_ACTIVE_MARKETS"}
             continue
         listed += len(markets)
-        fetching[venue] = pool.submit(fetch_venue, exchange, markets, last), markets
-    for venue, (future, markets) in fetching.items():
+        fetching[pool.submit(fetch_venue, exchange, markets, last)] = (venue, markets)
+    for future in as_completed(fetching):
+        venue, markets = fetching[future]
         candles, status = future.result()
         status.update({"listed": len(markets), "incoming_rows": len(candles)})
         market_df = spark.createDataFrame([(*market, AS_OF) for market in markets],
