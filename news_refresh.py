@@ -65,6 +65,8 @@ def fetch_feed(source, url, now):
         return []
 
 
+from supabase_market_mirror import mirror_market_document
+
 def main():
     now = int(time.time())
     app = firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["FIREBASE_SA_JSON"])))
@@ -83,7 +85,9 @@ def main():
             payload = json.loads(old.get("json", "{}"))
             if payload:
                 payload.update(fresh=False, partial=True, last_attempt_at=now*1000)
-                ref.set({"json":json.dumps(payload)}, merge=True)
+                data={"json":json.dumps(payload)}
+                ref.set(data, merge=True)
+                mirror_market_document("news",data)
         except (TypeError, ValueError, AttributeError):
             pass
         raise RuntimeError("All news feeds failed; existing cache retained")
@@ -115,7 +119,9 @@ def main():
         "count": len(stories),
         "stories": stories,
     }
-    ref.set({"json": json.dumps(payload), "updated_at": now}, merge=True)
+    data={"json":json.dumps(payload),"updated_at":now}
+    ref.set(data,merge=True)
+    mirror_market_document("news",data)
     print(f"Published {len(stories)} stories; newest age {age / 60:.1f} minutes")
 
 
