@@ -14,7 +14,9 @@ from firebase_admin import credentials, firestore
 import requests
 
 
-FEEDS = {'CoinDesk': 'https://www.coindesk.com/arc/outboundfeeds/rss/', 'Cointelegraph': 'https://cointelegraph.com/rss', 'Decrypt': 'https://decrypt.co/feed/', 'CryptoSlate': 'https://cryptoslate.com/feed/', 'The Block': 'https://www.theblock.co/rss.xml'}
+FEEDS = {'CoinDesk': 'https://www.coindesk.com/arc/outboundfeeds/rss/', 'Cointelegraph': 'https://cointelegraph.com/rss', 'Decrypt': 'https://decrypt.co/feed/', 'CryptoSlate': 'https://cryptoslate.com/feed/', 'The Block': 'https://www.theblock.co/rss.xml',
+         'Cryptonews': 'https://cryptonews.com/news/feed/',
+         'Bitcoin.com News': 'https://news.bitcoin.com/feed/'}
 
 
 def impact(title):
