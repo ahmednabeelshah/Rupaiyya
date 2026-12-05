@@ -1,0 +1,108 @@
+name: Copy Firestore to private Supabase snapshot
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/supabase-firestore-snapshot.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-firestore-snapshot
+  cancel-in-progress: false
+jobs:
+  copy:
+    if: github.actor == 'ahmednabeelshah'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      SUPABASE_URL: https://tzdttlynhakorlvremwt.supabase.co
+      SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+      FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Apply the snapshot schema
+        run: |
+          supabase link --project-ref tzdttlynhakorlvremwt
+          supabase db push --remote --yes
+      - run: pip install firebase-admin==6.6.0 requests==2.32.3
+      - name: Copy Firestore documents and verify stored payloads
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from collections import Counter
+          
+          import firebase_admin
+          from firebase_admin import credentials, firestore
+          from google.api_core.exceptions import ResourceExhausted
+          from supabase_migrate_firestore import encode, session, URL
+          
+          app = firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["FIREBASE_SA_JSON"])))
+          db = firestore.client(app=app)
+          scanned = Counter()
+          copied = Counter()
+          batch = []
+          batch_bytes = 0
+          
+          def flush():
+              global batch_bytes
+              if not batch:
+                  return
+              response = session.post(
+                  URL + "rupaiyya_firestore_snapshot",
+                  params={"on_conflict": "path", "select": "path,payload,source_updated_at"},
+                  headers={"Prefer": "resolution=ignore-duplicates,return=representation"},
+                  json=batch, timeout=45,
+              )
+              if not response.ok:
+                  raise RuntimeError(f"Snapshot insert failed with HTTP {response.status_code}")
+              expected = {row["path"]: row["payload"] for row in batch}
+              for row in response.json():
+                  if row["payload"] != expected[row["path"]]:
+                      raise RuntimeError("Stored snapshot payload does not match Firestore")
+                  copied[row["path"].split("/", 1)[0]] += 1
+              batch.clear()
+              batch_bytes = 0
+          
+          def copy_collection(collection):
+              global batch_bytes
+              for ref in collection.list_documents(page_size=100, retry=None, timeout=30):
+                  snapshot = ref.get(retry=None, timeout=30)
+                  if snapshot.exists:
+                      name = ref.path.split("/", 1)[0]
+                      document = {
+                          "path": ref.path,
+                          "payload": encode(snapshot.to_dict()),
+                          "source_updated_at": snapshot.update_time.isoformat() if snapshot.update_time else None,
+                      }
+                      size = len(json.dumps(document, allow_nan=False, separators=(",", ":")).encode()) + 1
+                      if batch and (len(batch) >= 50 or batch_bytes + size > 2_000_000):
+                          flush()
+                      batch.append(document)
+                      batch_bytes += size
+                      scanned[name] += 1
+                  for child in ref.collections(page_size=100, retry=None, timeout=30):
+                      copy_collection(child)
+          
+          try:
+              for root in db.collections(page_size=100, retry=None, timeout=30):
+                  copy_collection(root)
+                  flush()
+                  print("Root collection copied or already stored:", root.id,
+                        "scanned:", scanned[root.id], "new:", copied[root.id], flush=True)
+              print("Firestore document traversal complete.",
+                    "Scanned:", sum(scanned.values()), "newly stored and verified:", sum(copied.values()), flush=True)
+          except ResourceExhausted:
+              flush()
+              raise SystemExit("Firestore quota exhausted. Previously committed snapshot rows are retained.")
+          finally:
+              firebase_admin.delete_app(app)
+          PY
