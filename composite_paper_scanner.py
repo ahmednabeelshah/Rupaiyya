@@ -151,7 +151,7 @@ def publish_app_paper_feed(db, latest, records=None):
             page_ids.append(page_id)
         payload["candidates"]=[];payload["page_ids"]=page_ids
         raw=json.dumps(payload,separators=(",",":"),allow_nan=False)
-    db.collection("app_state").document("composite_paper_signals").set({"json":raw,"updated_at":now,"completed_bar":latest,"candidate_count":len(rows),"mode":"PAPER_RESEARCH"})
+    db.collection("app_state").document("composite_paper_staging").set({"json":raw,"updated_at":now,"completed_bar":latest,"candidate_count":len(rows),"mode":"PAPER_RESEARCH"})
     print("APP_PAPER_FEED",json.dumps({"candidates":len(rows),"bar":latest,"mode":"PAPER_RESEARCH","production_writes":0}),flush=True)
     return payload
 
@@ -164,7 +164,7 @@ def main():
     now=int(time.time()); latest=(now//HOUR-1)*HOUR
     health=db.collection("app_state").document("composite_scanner_health")
     prior=health.get().to_dict() or {}
-    if prior.get("completed_bar")==latest and prior.get("status")=="PAPER_READY":
+    if prior.get("completed_bar")==latest and prior.get("status")=="PAPER_READY" and prior.get("release_schema")==1:
         print("Already completed closed hour",latest,flush=True); return
     cat=db.collection("app_state").document("catalogue").get().to_dict() or {}
     if not 0<=now-float(cat.get("updated_at",0))<=MAX_AGE:
@@ -242,7 +242,7 @@ def main():
         b=db.batch()
         for ref,value in writes[offset:offset+350]: b.set(ref,value)
         b.commit()
-    summary={"status":"PAPER_READY","version":VERSION,"completed_bar":latest,"last_attempt_at":now,
+    summary={"release_schema":1,"status":"PAPER_READY","version":VERSION,"completed_bar":latest,"last_attempt_at":now,
              "updated_at":int(time.time()),"covered_coins":len(records),"eligible_coins":len(coins),
              "candidate_count":sum(d["candidate_side"]!="NONE" for d in records.values()),
              "outcome_labels":label_count,"outcome_shards":len(shards),"outcome_collection":"paper_composite_outcome_batches","venue_counts":counts,"live_deployments":0}
