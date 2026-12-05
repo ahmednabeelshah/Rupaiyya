@@ -70,7 +70,7 @@ jobs:
                       o, h, l, c, v = map(float, row[1:6])
                       if not all(map(math.isfinite, (o,h,l,c,v))) or not (0 < l <= min(o,c) <= max(o,c) <= h and v >= 0):
                           raise ValueError(f"Invalid candle for {symbol} at {ts}")
-                      values.append(f"('{symbol}', {ts}, {o!r}, {h!r}, {l!r}, {c!r}, {v!r})")
+                      values.append(dict(native_id=symbol, ts_ms=ts, open=o, high=h, low=l, close=c, volume=v))
           
           host = os.environ["DATABRICKS_HOST"].strip().rstrip("/")
           client = os.environ["DATABRICKS_CLIENT_ID"].strip()
@@ -92,7 +92,8 @@ jobs:
                   if state == "SUCCEEDED":
                       return answer.get("result", {}).get("data_array", [])
                   if state not in ("PENDING", "RUNNING"):
-                      raise RuntimeError(f"Databricks statement ended in {state}")
+                      error = answer["status"].get("error", {})
+                  raise RuntimeError(f"Databricks {state}: {error.get('error_code')} {error.get('message', '')[:500]}")
                   time.sleep(5)
                   answer = request(path + "/" + answer["statement_id"], headers)
               raise TimeoutError("Databricks statement did not complete")
@@ -100,9 +101,9 @@ jobs:
           predicate = "venue='binance' AND market_type='perpetual' AND timeframe='5m' AND native_id IN ('SOLUSDT','XRPUSDT','LTCUSDT')"
           metadata = f"SELECT native_id, MAX(symbol) symbol, MAX(base) base FROM {table} WHERE {predicate} GROUP BY native_id"
           assert {row[0] for row in sql(metadata)} == set(symbols)
-          incoming = ",\n".join(values)
+          incoming = json.dumps(values, separators=(",", ":"))
           sql(f"""MERGE INTO {table} t USING (
-          SELECT v.*, m.symbol, m.base FROM (VALUES {incoming}) AS v(native_id, ts_ms, open, high, low, close, volume)
+          SELECT v.*, m.symbol, m.base FROM (SELECT INLINE(FROM_JSON('{incoming}', 'ARRAY<STRUCT<native_id:STRING,ts_ms:BIGINT,open:DOUBLE,high:DOUBLE,low:DOUBLE,close:DOUBLE,volume:DOUBLE>>'))) AS v
           JOIN ({metadata}) m ON v.native_id=m.native_id
           ) s ON t.venue='binance' AND t.market_type='perpetual' AND t.timeframe='5m' AND t.native_id=s.native_id AND t.ts_ms=s.ts_ms
           WHEN NOT MATCHED THEN INSERT (venue,market_type,native_id,symbol,base,timeframe,ts_ms,open,high,low,close,volume,source)
