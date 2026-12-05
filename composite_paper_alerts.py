@@ -79,6 +79,7 @@ def publish_plans(plans):
         with urlopen(Request(url+"/rest/v1/rupaiyya_paper_plans?on_conflict=signal_id",
                             data=json.dumps(rows).encode(), headers=headers), timeout=10) as response:
             print("PAPER_PLAN_PUBLISH_ACCEPTED", len(rows))
+            return True
     except Exception as exc:
         print("PAPER_PLAN_PUBLISH_FAILED", type(exc).__name__)
 
@@ -91,7 +92,10 @@ def main():
     db=firestore.client(app=app)
     state=db.collection("app_state")
     try:
-        feed=json.loads((state.document("composite_paper_signals").get().to_dict() or {}).get("json") or "{}")
+        public_ref = state.document("composite_paper_signals")
+        current = json.loads((public_ref.get().to_dict() or {}).get("json") or "{}")
+        staged = state.document("composite_paper_staging").get().to_dict() or {}
+        feed = json.loads(staged.get("json") or "{}")
         prices=json.loads((state.document("scanner_common_prices").get().to_dict() or {}).get("json") or "{}")
         now=int(time.time()*1000)
         if feed.get("mode")!="PAPER_RESEARCH" or feed.get("execution_allowed") is not False or not positive(feed.get("expires_at")) or now>=feed["expires_at"]*1000:
@@ -111,7 +115,22 @@ def main():
         seen=dict(prior.get("sent") or {}) if prior.get("completed_bar")==bar and prior.get("id_schema")==2 else {}
         plans = [data for d in candidates
                  if (data := payload(d, quotes.get(d.get("coin","")+"USDT") or {}, now))]
-        publish_plans(list({d["signal_id"]: d for d in plans}.values()))
+        ready = {d["signal_id"]: d for d in plans}
+        released = current.get("candidates", []) if current.get("completed_bar") == bar and "release_slot" in current else []
+        released_ids = {d["id"] for d in released}
+        slot = now // 300_000
+        if current.get("release_slot") != slot:
+            batch = [d for d in candidates if d["id"] in ready and d["id"] not in released_ids][:2]
+            if batch and publish_plans([ready[d["id"]] for d in batch]):
+                released = released + batch
+                public_feed = {**feed, "page_ids": [], "candidates": released,
+                               "candidate_count": len(released), "release_slot": slot,
+                               "updated_at": now // 1000}
+                public_ref.set({"json": json.dumps(public_feed), "updated_at": now // 1000,
+                                "completed_bar": bar, "candidate_count": len(released),
+                                "mode": "PAPER_RESEARCH"})
+                print("PAPER_RELEASE_NEW", len(batch), "VISIBLE", len(released))
+        candidates = released
         new=updated=failed=0
         for d in candidates:
             coin=d.get("coin",""); q=quotes.get(coin+"USDT")
