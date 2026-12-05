@@ -93,7 +93,7 @@ jobs:
                       return answer.get("result", {}).get("data_array", [])
                   if state not in ("PENDING", "RUNNING"):
                       error = answer["status"].get("error", {})
-                  raise RuntimeError(f"Databricks {state}: {error.get('error_code')} {error.get('message', '')[:500]}")
+                      raise RuntimeError(f"Databricks {state}: {error.get('error_code')} {error.get('message', '')[:500]}")
                   time.sleep(5)
                   answer = request(path + "/" + answer["statement_id"], headers)
               raise TimeoutError("Databricks statement did not complete")
