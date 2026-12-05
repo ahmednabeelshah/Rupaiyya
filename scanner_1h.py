@@ -15,6 +15,9 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+FAPI_BASE = (os.environ.get('BINANCE_FAPI_BASE') or 'https://fapi.binance.com').strip().rstrip('/')
+DATA_SOURCE = 'binance_usdm'
+
 HOUR = 3600000
 SETUPS = {
     'S01_VOL_OBV_IMP_1H': dict(L=12, tp2_r=4.5, hold=24, symbols=('BTCUSDT','ETHUSDT','SOLUSDT','1000BONKUSDT')),
@@ -35,7 +38,7 @@ def http(url, data=None, headers=None):
         time.sleep(2 ** attempt)
 
 def binance(path, **params):
-    return http('https://fapi.binance.com'+path+('?' + urlencode(params) if params else ''))
+    return http(FAPI_BASE+path+('?' + urlencode(params) if params else ''))
 
 def closed_bars(symbol, interval, now, **params):
     raw = binance('/fapi/v1/klines', symbol=symbol, interval=interval, **params)
@@ -82,7 +85,7 @@ def signal(strategy, symbol, bars):
     created=b['t']+HOUR
     sid=f'{strategy}_{symbol}_{b["t"]//1000}'
     return dict(signal_id=sid,strategy_id=strategy,setup_id=strategy,symbol=symbol,base=symbol[:-4],quote='USDT',
-                side=side,market_type='FUTURES',exchange='BINANCE',timeframe='1h',entry=entry,entry_price=entry,
+                data_source=DATA_SOURCE,side=side,market_type='FUTURES',exchange='BINANCE',timeframe='1h',entry=entry,entry_price=entry,
                 sl=entry-direction*risk,stop_loss=entry-direction*risk,active_sl=entry-direction*risk,
                 tp1=entry+direction*3*risk,tp1_price=entry+direction*3*risk,
                 tp2=entry+direction*cfg['tp2_r']*risk,tp2_price=entry+direction*cfg['tp2_r']*risk,
@@ -125,6 +128,7 @@ def main():
     state=rows[0]['payload'] if rows else {'signals':{},'evaluated':{}}
     documents=[]
     for sid,s in state['signals'].items():
+        s['data_source']=DATA_SOURCE
         if s['global_status'] not in ('ACTIVE','TP1_HIT'):
             continue
         while s['last_checked_ms']+1<hour and s['global_status'] in ('ACTIVE','TP1_HIT'):
@@ -138,7 +142,7 @@ def main():
         if not bars or bars[-1]['t']!=hour-HOUR: raise ValueError('Latest closed hour missing')
         ticker=binance('/fapi/v1/ticker/24hr',symbol=symbol)
         funding=binance('/fapi/v1/premiumIndex',symbol=symbol)
-        snapshots.append(dict(base=symbol[:-4],symbol=symbol,last_price=float(ticker['lastPrice']),
+        snapshots.append(dict(data_source=DATA_SOURCE,base=symbol[:-4],symbol=symbol,last_price=float(ticker['lastPrice']),
             change_24h_pct=float(ticker['priceChangePercent']),funding_rate=float(funding['lastFundingRate']),
             relative_volume=bars[-1]['v']/max(statistics.mean(x['v'] for x in bars[-20:]),1e-12)))
         for strategy,cfg in SETUPS.items():
@@ -154,14 +158,15 @@ def main():
                     documents.append(dict(collection='signals',document_id=s['signal_id'],payload=s,merge=False))
             state['evaluated'][pair]=hour
     gain=sum(x['change_24h_pct']>.25 for x in snapshots); loss=sum(x['change_24h_pct']<-.25 for x in snapshots)
-    pulse=dict(updated_at=now,fresh=True,sentiment='BULLISH' if gain>loss else 'BEARISH' if loss>gain else 'NEUTRAL',
+    pulse=dict(data_source=DATA_SOURCE,updated_at=now,fresh=True,sentiment='BULLISH' if gain>loss else 'BEARISH' if loss>gain else 'NEUTRAL',
                summary=f'{gain} gainers, {loss} decliners across four Binance futures contracts.',
                total_tracked=len(snapshots),gainers=gain,decliners=loss,flat=len(snapshots)-gain-loss,
                gainer_pct=100*gain/len(snapshots),decliner_pct=100*loss/len(snapshots),majors=snapshots,
                source_market_type='FUTURES',source='BINANCE',risk_level='UNASSESSED')
     # Terminal signals remain in the signals collection; retain only cooldown-relevant state.
+    state['data_source']=DATA_SOURCE
     state['signals']={sid:s for sid,s in state['signals'].items() if s['global_status'] in ('ACTIVE','TP1_HIT') or now<s.get('closed_at',0)+7*HOUR}
-    documents.extend([dict(collection='app_state',document_id='pulse',payload={'json':json.dumps(pulse),'updated_at':now//1000},merge=False),
+    documents.extend([dict(collection='app_state',document_id='pulse',payload={'json':json.dumps(pulse),'updated_at':now//1000,'data_source':DATA_SOURCE},merge=False),
                       dict(collection='app_state',document_id='scanner_1h_state',payload=state,merge=False)])
     print(json.dumps({'dry_run':args.dry_run,'closed_hour':hour,'signal_writes':len(documents)-2,'mood_contracts':len(snapshots)}))
     if args.dry_run: return
