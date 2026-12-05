@@ -89,11 +89,11 @@ jobs:
                       batch.append(document)
                       batch_bytes += size
                       scanned[name] += 1
-                  for child in ref.collections(page_size=100, retry=None, timeout=30):
+                  for child in ref.collections(retry=None, timeout=30):
                       copy_collection(child)
           
           try:
-              for root in db.collections(page_size=100, retry=None, timeout=30):
+              for root in db.collections(retry=None, timeout=30):
                   copy_collection(root)
                   flush()
                   print("Root collection copied or already stored:", root.id,
