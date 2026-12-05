@@ -14,9 +14,7 @@ from firebase_admin import credentials, firestore
 import requests
 
 
-FEEDS = {'CoinDesk': 'https://www.coindesk.com/arc/outboundfeeds/rss/', 'Cointelegraph': 'https://cointelegraph.com/rss', 'Decrypt': 'https://decrypt.co/feed/', 'CryptoSlate': 'https://cryptoslate.com/feed/', 'The Block': 'https://www.theblock.co/rss.xml',
-         'Cryptonews': 'https://cryptonews.com/news/feed/',
-         'Bitcoin.com News': 'https://news.bitcoin.com/feed/'}
+FEEDS = {'CoinDesk': 'https://www.coindesk.com/arc/outboundfeeds/rss/', 'Cointelegraph': 'https://cointelegraph.com/rss', 'Decrypt': 'https://decrypt.co/feed/', 'CryptoSlate': 'https://cryptoslate.com/feed/', 'The Block': 'https://www.theblock.co/rss.xml', 'Cryptonews': 'https://cryptonews.com/news/feed/', 'Bitcoin.com News': 'https://news.bitcoin.com/feed/', 'Bitcoin Magazine': 'https://bitcoinmagazine.com/feed', 'CryptoPotato': 'https://cryptopotato.com/feed/', 'The Defiant': 'https://thedefiant.io/feed', 'AMBCrypto': 'https://ambcrypto.com/feed/', 'BeInCrypto': 'https://beincrypto.com/feed/', 'U.Today': 'https://u.today/rss', 'Bitcoinist': 'https://bitcoinist.com/feed/', 'CryptoBriefing': 'https://cryptobriefing.com/feed/'}
 
 
 def impact(title):
@@ -32,7 +30,7 @@ def impact(title):
 
 def fetch_feed(source, url, now):
     try:
-        response = requests.get(url, timeout=(5, 15))
+        response = requests.get(url, headers={'User-Agent': 'Mozilla/5.0 (compatible; RupaiyyaNews/1.0)'}, timeout=(5, 15))
         response.raise_for_status()
         if len(response.content) > 2_000_000:
             raise ValueError("RSS response too large")
@@ -79,7 +77,7 @@ def main():
         previous_payload = json.loads(previous.get("json") or "{}")
     except (TypeError, ValueError):
         previous_payload = {}
-    if isinstance(previous_payload, dict) and previous_payload.get("classifier_version") == "v2" and 0 <= now-int(previous.get("updated_at") or 0)<300:
+    if isinstance(previous_payload, dict) and previous_payload.get("classifier_version") == "v2" and 0 <= now-int(previous.get("updated_at") or 0)<110:
         print("News refresh not yet due")
         return
     with ThreadPoolExecutor(max_workers=len(FEEDS)) as pool:

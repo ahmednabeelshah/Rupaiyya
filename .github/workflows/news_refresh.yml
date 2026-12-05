@@ -2,7 +2,7 @@ name: Rupaiyya News Refresh
 on:
   workflow_call:
   schedule:
-    - cron: '8,23,38,53 * * * *'
+    - cron: '0,5,10,15,20,25,30,35,40,45,50,55 * * * *'
   workflow_dispatch:
   push:
     branches: [main]

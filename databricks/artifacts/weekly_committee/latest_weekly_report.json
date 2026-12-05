@@ -1,5 +1,5 @@
 {
-  "timestamp_utc": "2026-12-05T18:02:17Z",
+  "timestamp_utc": "2026-12-05T19:44:17Z",
   "input_summary": {
     "source": "supabase_live",
     "supabase_status": {
@@ -18,17 +18,17 @@
     "composite_shadow_docs": 0
   },
   "overrides": {
-    "updated_utc": "2026-12-05T18:02:17Z",
+    "updated_utc": "2026-12-05T19:44:17Z",
     "source": "supabase_live",
     "pause_symbols": [],
-    "risk_multiplier": 1.0,
+    "risk_multiplier": null,
     "drift_notes": ""
   },
   "audit": {
     "status": "ok",
     "model_alias": "gpt_120b",
     "endpoint": "databricks-gpt-oss-120b",
-    "answer": "{\n  \"pause_symbols\": [],\n  \"risk_multiplier\": 1.0,\n  \"drift_notes\": \"\"\n}",
+    "answer": "{\n  \"pause_symbols\": [],\n  \"risk_multiplier\": null,\n  \"drift_notes\": \"\"\n}",
     "fallback_errors": []
   },
   "feature_proposal": {
@@ -42,7 +42,7 @@
     "status": "ok",
     "model_alias": "gemma",
     "endpoint": "databricks-gemma-3-12b",
-    "answer": "**Rupaiyya Quant Audit - Digest**\n\n*   **Data Access Issue:** Currently unable to retrieve data from the `supabase_live` source due to permission errors (HTTP 401). Requires granting SELECT privileges on `public.rupaiyya_paper_outcome` and `public.rupaiyya_documents`.\n*   **Paper Outcome Metrics:** No closed papers reported in the last 7 days. Win rate, net return, and percentage return are all zero.\n*   **Shadow Docs:** No composite shadow documents detected.",
+    "answer": "**Rupaiyya Quant Audit - Digest**\n\n*   **Data Access Issue:** Currently unable to retrieve data from Supabase due to permission errors (code 42501). Requires granting SELECT privileges.\n*   **Paper Outcome Data Empty:** No closed paper outcome data available for the last 7 days.\n*   **No Shadow Documents:** No composite shadow documents detected.",
     "fallback_errors": []
   }
 }

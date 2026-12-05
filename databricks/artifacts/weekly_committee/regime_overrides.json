@@ -1,7 +1,7 @@
 {
-  "updated_utc": "2026-12-05T18:02:17Z",
+  "updated_utc": "2026-12-05T19:44:17Z",
   "source": "supabase_live",
   "pause_symbols": [],
-  "risk_multiplier": 1.0,
+  "risk_multiplier": null,
   "drift_notes": ""
 }
