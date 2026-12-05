@@ -13,17 +13,21 @@ permissions:
 
 jobs:
   run-sql-comment:
-    if: github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/run')
+    if: >-
+      github.event_name == 'issue_comment' &&
+      github.event.comment.author_association == 'OWNER' &&
+      startsWith(github.event.comment.body, '/run')
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 6
     env:
       DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
       DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
       DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
       DATABRICKS_WAREHOUSE_ID: ${{ secrets.DATABRICKS_WAREHOUSE_ID }}
+      RAW_COMMENT: ${{ github.event.comment.body }}
 
     steps:
-      - name: Get OAuth Token & Execute SQL
+      - name: Get OAuth Token & Execute SQL (With Cold-Start Polling)
         run: |
           HOST=$(echo "$DATABRICKS_HOST" | tr -d '[:space:]' | sed 's:/*$::')
           WID=$(echo "$DATABRICKS_WAREHOUSE_ID" | tr -d '[:space:]')
@@ -40,16 +44,33 @@ jobs:
             exit 0
           fi
 
-          SQL_QUERY=$(echo "${{ github.event.comment.body }}" | sed 's/^\/run[[:space:]]*//')
-          PAYLOAD=$(jq -n --arg wid "$WID" --arg stmt "$SQL_QUERY" \
-            '{warehouse_id: $wid, statement: $stmt, wait_timeout: "30s"}')
+          # Safely strip leading '/run' without shell expansion
+          SQL_QUERY=$(printf '%s' "$RAW_COMMENT" | sed -E 's|^/run[[:space:]]*||')
 
-          curl -sS --max-time 45 -X POST "$HOST/api/2.0/sql/statements" \
+          PAYLOAD=$(jq -n --arg wid "$WID" --arg stmt "$SQL_QUERY" \
+            '{warehouse_id: $wid, statement: $stmt, wait_timeout: "50s"}')
+
+          RESPONSE=$(curl -sS --max-time 60 -X POST "$HOST/api/2.0/sql/statements" \
             -H "Authorization: Bearer $ACCESS_TOKEN" \
             -H "Content-Type: application/json" \
-            -d "$PAYLOAD" > result.json
+            -d "$PAYLOAD")
 
-      - name: Post SQL Result to Issue #4
+          STATE=$(echo "$RESPONSE" | jq -r '.status.state // "UNKNOWN"')
+          STMT_ID=$(echo "$RESPONSE" | jq -r '.statement_id // empty')
+
+          # Poll up to 2 minutes if warehouse is cold-starting
+          ATTEMPTS=0
+          while [[ ("$STATE" == "PENDING" || "$STATE" == "RUNNING") && -n "$STMT_ID" && $ATTEMPTS -lt 12 ]]; do
+            sleep 10
+            RESPONSE=$(curl -sS --max-time 30 "$HOST/api/2.0/sql/statements/$STMT_ID" \
+              -H "Authorization: Bearer $ACCESS_TOKEN")
+            STATE=$(echo "$RESPONSE" | jq -r '.status.state // "UNKNOWN"')
+            ATTEMPTS=$((ATTEMPTS + 1))
+          done
+
+          echo "$RESPONSE" > result.json
+
+      - name: Post SQL Result to Issue
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -58,7 +79,7 @@ jobs:
           gh issue comment "${{ github.event.issue.number }}" --body-file comment.md
 
   run-python-script:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.actor == 'ahmednabeelshah'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -82,7 +103,6 @@ jobs:
             -d "grant_type=client_credentials&scope=all-apis")
           ACCESS_TOKEN=$(echo "$TOKEN_RES" | jq -r '.access_token // empty')
 
-          # Ensure target folder exists & upload notebooks/run.py
           curl -sS -X POST "$HOST/api/2.0/workspace/mkdirs" \
             -H "Authorization: Bearer $ACCESS_TOKEN" \
             -d '{"path": "/Shared/github-bridge"}'
@@ -95,7 +115,6 @@ jobs:
             -H "Authorization: Bearer $ACCESS_TOKEN" \
             -d "$IMPORT_PAYLOAD"
 
-          # Submit one-time Serverless job run
           RUN_PAYLOAD=$(jq -n '{
             run_name: "GitHub Bridge Python Run",
             tasks: [{
@@ -115,7 +134,6 @@ jobs:
             exit 1
           fi
 
-          # Poll until Databricks finishes
           while true; do
             STATUS_RES=$(curl -sS "$HOST/api/2.1/jobs/runs/get?run_id=$RUN_ID" \
               -H "Authorization: Bearer $ACCESS_TOKEN")
@@ -127,7 +145,6 @@ jobs:
             sleep 15
           done
 
-          # Fetch notebook printed output & post to Issue #4
           OUT_RES=$(curl -sS "$HOST/api/2.1/jobs/runs/get-output?run_id=$RUN_ID" \
             -H "Authorization: Bearer $ACCESS_TOKEN")
           NOTEBOOK_OUT=$(echo "$OUT_RES" | jq -r '.notebook_output.result // .error // "Completed with no output"')
