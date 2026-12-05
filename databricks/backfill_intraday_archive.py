@@ -178,7 +178,7 @@ def listing(prefix, folders=False):
 
 def archive_bars(kind, symbol, day):
     prefix = "data/spot" if kind == "spot" else "data/futures/um"
-    period = "monthly" if day.day == 1 and day + timedelta(days=35) < datetime.now(timezone.utc).date() else "daily"
+    period = "monthly"
     stamp = day.strftime("%Y-%m" if period == "monthly" else "%Y-%m-%d")
     stem = f"{symbol}-5m-{stamp}"
     url = f"{DOWNLOAD}{prefix}/{period}/klines/{quote(symbol)}/5m/{quote(stem)}.zip"
@@ -235,27 +235,42 @@ current_month = now.date().replace(day=1)
 spark.sql(f"CREATE TABLE IF NOT EXISTS {TABLE} ({SCHEMA}) USING DELTA")
 spark.sql(f"""CREATE TABLE IF NOT EXISTS {CHECKPOINT}
     (market_type STRING, native_id STRING, month STRING, state STRING) USING DELTA""")
-last = {(row.market_type, row.native_id): row.last_month for row in
-        spark.table(CHECKPOINT).groupBy("market_type", "native_id")
-        .agg(F.max("month").alias("last_month")).collect()}
+MANIFEST = "workspace.default.rupaiyya_historical_archive_manifest"
+spark.sql(f"""CREATE TABLE IF NOT EXISTS {MANIFEST}
+    (market_type STRING, native_id STRING, month STRING, observed_on DATE) USING DELTA""")
+today = now.date().isoformat()
+manifest = spark.table(MANIFEST)
+if not manifest.where(F.col("observed_on") == F.lit(today)).take(1):
+    def published_months(kind, folder):
+        symbol = folder.rstrip("/").rsplit("/", 1)[-1]
+        if not re.fullmatch(r"[A-Z0-9]+USDT", symbol):
+            return []
+        pattern = re.compile(re.escape(symbol) + r"-5m-([0-9]{4}-[0-9]{2})\.zip$")
+        return [(kind, symbol, match[1] + "-01")
+                for key in listing(folder + symbol + "-5m-")
+                if (match := pattern.fullmatch(key.rsplit("/", 1)[-1]))
+                and FIRST_MONTH <= match[1] + "-01" < current_month.isoformat()]
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        discovery = [(kind, folder)
+                     for kind, prefix in (("spot", "data/spot"), ("perpetual", "data/futures/um"))
+                     for folder in listing(prefix + "/monthly/klines/", folders=True)]
+        files = [item for group in pool.map(lambda args: published_months(*args), discovery) for item in group]
+    if not files:
+        raise RuntimeError("Binance published archive listing is empty")
+    (spark.createDataFrame(files, "market_type STRING, native_id STRING, month STRING")
+        .dropDuplicates().withColumn("observed_on", F.lit(today).cast("date"))
+        .write.mode("overwrite").saveAsTable(MANIFEST))
+
+done = spark.table(CHECKPOINT).where(F.col("state") == "saved")
+queue = (spark.table(MANIFEST).join(done, ["market_type", "native_id", "month"], "left_anti")
+         .orderBy("month", "native_id", "market_type").limit(96).collect())
+jobs = [(datetime.fromisoformat(r.month).date(),
+         ("binance", r.market_type, r.native_id, r.native_id, r.native_id[:-4])) for r in queue]
 
 def next_month(day):
     return (day.replace(day=28) + timedelta(days=4)).replace(day=1)
 
-def archive_jobs():
-    for kind, prefix in (("spot", "data/spot"), ("perpetual", "data/futures/um")):
-        root = prefix + "/monthly/klines/"
-        for folder in listing(root, folders=True):
-            symbol = folder[len(root):].rstrip("/")
-            if not re.fullmatch(r"[A-Z0-9]+USDT", symbol):
-                continue
-            previous = last.get((kind, symbol))
-            month = (next_month(datetime.fromisoformat(previous).date()) if previous
-                     else datetime.fromisoformat(FIRST_MONTH).date())
-            if month < current_month and month + timedelta(days=35) < now.date():
-                yield month, ("binance", kind, symbol, symbol, symbol[:-4])
-
-jobs = sorted(set(archive_jobs()))[:48]
 rows, progress, errors = [], [], Counter()
 resample_archive(np.empty(0, dtype=np.int64), np.empty((0, 5), dtype=np.float64), 3)
 with ThreadPoolExecutor(max_workers=8) as pool:
@@ -289,6 +304,6 @@ if progress:
     updates = spark.createDataFrame(progress, "market_type STRING, native_id STRING, month STRING, state STRING")
     DeltaTable.forName(spark, CHECKPOINT).alias("t").merge(
         updates.alias("s"), "t.market_type=s.market_type AND t.native_id=s.native_id AND t.month=s.month"
-    ).whenNotMatchedInsertAll().execute()
+    ).whenMatchedUpdateAll().whenNotMatchedInsertAll().execute()
 dbutils.notebook.exit(json.dumps({"rows_received": len(rows), "archives_checked": len(progress),
     "archives_missing": sum(row[-1] == "archive_missing" for row in progress), "errors": dict(errors)}))
