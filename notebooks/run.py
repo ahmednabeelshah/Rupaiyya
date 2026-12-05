@@ -1,5 +1,6 @@
 # Databricks notebook source
-"""Read-only audit: jobs, run state, checkpoints, source connectivity. Writes nothing."""
+"""Read-only audit: jobs, run state, checkpoints, source connectivity.
+Only write: one JSON payload row into a small output table (the bridge cannot return notebook output)."""
 import json, time, urllib.request, urllib.error
 from concurrent.futures import ThreadPoolExecutor
 
@@ -82,6 +83,11 @@ def probe(item):
 with ThreadPoolExecutor(max_workers=13) as pool:
     out["net"] = dict(pool.map(probe, URLS.items()))
 
-text = json.dumps(out, default=str)[:45000]
-print(text)
-dbutils.notebook.exit(text)
+text = json.dumps(out, default=str)
+OUT = "workspace.default.rupaiyya_bridge_outputs"
+spark.sql(f"CREATE TABLE IF NOT EXISTS {OUT} (run_ts TIMESTAMP, tag STRING, part INT, payload STRING) USING DELTA")
+chunks = [text[i:i + 3000] for i in range(0, len(text), 3000)]
+spark.createDataFrame([(i, c) for i, c in enumerate(chunks)], "part INT, payload STRING") \
+    .selectExpr("current_timestamp() AS run_ts", "'audit_v1' AS tag", "part", "payload") \
+    .write.mode("append").saveAsTable(OUT)
+dbutils.notebook.exit(f"audit_v1 written: {len(chunks)} parts")
