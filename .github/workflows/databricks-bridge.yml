@@ -76,7 +76,7 @@ jobs:
         run: |
           RESULT=$(cat result.json)
           printf "### Databricks SQL Output\n\`\`\`json\n%s\n\`\`\`\n" "$RESULT" > comment.md
-          gh issue comment "${{ github.event.issue.number }}" --body-file comment.md
+          gh issue comment "${{ github.event.issue.number }}" --repo "${{ github.repository }}" --body-file comment.md
 
   run-python-script:
     if: github.event_name == 'push' && github.actor == 'ahmednabeelshah'
@@ -130,7 +130,7 @@ jobs:
 
           if [ -z "$RUN_ID" ]; then
             printf "### Databricks Job Submit Error\n\`\`\`json\n%s\n\`\`\`\n" "$SUBMIT_RES" > summary.md
-            gh issue comment 4 --body-file summary.md
+            gh issue comment 4 --repo "${{ github.repository }}" --body-file summary.md
             exit 1
           fi
 
@@ -150,5 +150,5 @@ jobs:
           NOTEBOOK_OUT=$(echo "$OUT_RES" | jq -r '.notebook_output.result // .error // "Completed with no output"')
 
           printf "### Databricks Python Job (%s)\n\`\`\`text\n%s\n\`\`\`\n" "$RESULT_STATE" "$NOTEBOOK_OUT" > summary.md
-          gh issue comment 4 --body-file summary.md
+          gh issue comment 4 --repo "${{ github.repository }}" --body-file summary.md
           
