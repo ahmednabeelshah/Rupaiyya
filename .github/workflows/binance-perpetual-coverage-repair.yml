@@ -6,22 +6,45 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-concurrency: binance-perpetual-coverage-repair
+concurrency:
+  group: binance-perpetual-coverage-repair
+  cancel-in-progress: true
 jobs:
   repair:
     if: github.actor == 'ahmednabeelshah'
     runs-on: ubuntu-latest
     timeout-minutes: 150
     env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      NUMBA_NUM_THREADS: '2'
+      CUDA_VISIBLE_DEVICES: ''
       DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
       DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
       DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
       DATABRICKS_WAREHOUSE_ID: ${{ secrets.DATABRICKS_WAREHOUSE_ID }}
     steps:
+      - name: Install NumPy and Numba
+        run: python3 -m pip install --disable-pip-version-check numpy==2.2.6 numba==0.61.2
       - name: Backfill and verify saved Binance perpetual contracts
         run: |
           python3 - <<'PY'
-          import csv, hashlib, io, json, math, os, time, zipfile
+          import csv, hashlib, io, json, os, time, zipfile
+          import numpy as np
+          from numba import njit
+          
+          @njit(nogil=True)
+          def valid_candles(data):
+              valid = np.zeros(len(data), dtype=np.bool_)
+              for index in range(len(data)):
+                  o, h, l, c, v = data[index]
+                  valid[index] = (np.isfinite(o) and np.isfinite(h) and np.isfinite(l)
+                                  and np.isfinite(c) and np.isfinite(v)
+                                  and 0 < l <= min(o, c) <= max(o, c) <= h and v >= 0)
+              return valid
+          
+          valid_candles(np.empty((0, 5), dtype=np.float64))
           from datetime import date, datetime, timezone
           from urllib.error import HTTPError
           from urllib.parse import urlencode
@@ -88,7 +111,7 @@ jobs:
           metadata = f"SELECT native_id, MAX(symbol) symbol, MAX(base) base FROM {table} WHERE {predicate} GROUP BY native_id"
           gap_query = f"""WITH g AS (
             SELECT native_id, ts_ms, LAG(ts_ms) OVER (PARTITION BY native_id ORDER BY ts_ms) AS prev
-            FROM {table} WHERE {predicate} AND ts_ms>=1609459200000
+            FROM {table} WHERE {predicate} AND ts_ms>=1609459400000
           )
           SELECT native_id, prev+300000, ts_ms-300000 FROM g WHERE ts_ms-prev>300000 ORDER BY native_id, prev"""
           intervals = [(s,int(a),int(b)) for s,a,b in sql(gap_query)]
@@ -110,13 +133,15 @@ jobs:
               found = {}
               def read(period, stamp, pending):
                   try:
-                      for row in archive(symbol, period, stamp):
-                          ts = int(row[0])
-                          if ts not in pending or ts in found:
-                              continue
-                          o,h,l,c,v = map(float,row[1:6])
-                          if all(map(math.isfinite,(o,h,l,c,v))) and 0 < l <= min(o,c) <= max(o,c) <= h and v >= 0:
-                              found[ts] = dict(native_id=symbol,ts_ms=ts,open=o,high=h,low=l,close=c,volume=v)
+                      candidates = [(int(row[0]), row[1:6]) for row in archive(symbol, period, stamp)
+                                    if int(row[0]) in pending and int(row[0]) not in found]
+                      if not candidates:
+                          return
+                      data = np.asarray([prices for _, prices in candidates], dtype=np.float64)
+                      for index in np.flatnonzero(valid_candles(data)):
+                          ts = candidates[index][0]
+                          o, h, l, c, v = map(float, data[index])
+                          found[ts] = dict(native_id=symbol, ts_ms=ts, open=o, high=h, low=l, close=c, volume=v)
                   except (OSError, ValueError, zipfile.BadZipFile) as error:
                       print(f"Archive read failed for {symbol} {stamp}: {type(error).__name__}", flush=True)
               read("monthly", month, wanted)
@@ -139,13 +164,13 @@ jobs:
           
           batch = []
           processed = 0
-          with ThreadPoolExecutor(max_workers=12) as pool:
+          with ThreadPoolExecutor(max_workers=24) as pool:
               for values in pool.map(collect, tasks.items()):
                   batch.extend(values)
-                  while len(batch) >= 20000:
-                      merge(batch[:20000])
-                      del batch[:20000]
-                      processed += 20000
+                  while len(batch) >= 40000:
+                      merge(batch[:40000])
+                      del batch[:40000]
+                      processed += 40000
                       print("Validated and merged", processed, flush=True)
           if batch:
               merge(batch)
