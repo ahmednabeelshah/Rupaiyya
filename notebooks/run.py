@@ -1,30 +1,48 @@
 # Databricks notebook source
-"""v6 read-only: interior gap detection on 5m candles per venue. Output: workspace.default.rupaiyya_gap_summary (per market) and rupaiyya_bridge_probe (totals)."""
-from pyspark.sql import functions as F, Window
+"""v7: point existing collector jobs at the new collector commit (git_source.git_commit only). No schedule or pause changes. Output: workspace.default.rupaiyya_bridge_probe."""
+import json
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 
-OUT_GAPS = "workspace.default.rupaiyya_gap_summary"
 OUT = "workspace.default.rupaiyya_bridge_probe"
-STEP = 300_000
-parts, totals = [], []
-for venue in ("kucoin", "okx", "bitget", "gate"):
-    df = spark.table(f"workspace.default.rupaiyya_candles_{venue}").where("timeframe='5m'")
-    w = Window.partitionBy("market_type", "native_id").orderBy("ts_ms")
-    g = (df.select("market_type", "native_id", "ts_ms")
-           .withColumn("prev", F.lag("ts_ms").over(w))
-           .where(F.col("prev").isNotNull() & (F.col("ts_ms") - F.col("prev") > STEP))
-           .withColumn("missing", (F.col("ts_ms") - F.col("prev")) / STEP - 1))
-    s = (g.groupBy("market_type", "native_id")
-           .agg(F.count("*").alias("gaps"), F.sum("missing").cast("long").alias("missing_slots"),
-                F.max("missing").cast("long").alias("largest_gap_slots"),
-                F.min("prev").alias("first_gap_after_ms"), F.max("ts_ms").alias("last_gap_end_ms"))
-           .withColumn("venue", F.lit(venue)))
-    parts.append(s)
-allgaps = parts[0]
-for p in parts[1:]:
-    allgaps = allgaps.unionByName(p)
-allgaps.write.mode("overwrite").saveAsTable(OUT_GAPS)
-t = spark.table(OUT_GAPS).groupBy("venue").agg(
-    F.count("*").alias("markets_with_gaps"), F.sum("gaps").alias("gaps"), F.sum("missing_slots").alias("missing_slots"),
-    F.sum(F.when(F.col("largest_gap_slots") >= 288, 1).otherwise(0)).alias("markets_with_day_plus_gap")).collect()
-rows = [("gap_totals", r.venue, f"markets_with_gaps={r.markets_with_gaps} gaps={r.gaps} missing_slots={r.missing_slots} day_plus={r.markets_with_day_plus_gap}") for r in t]
-spark.createDataFrame(rows or [("gap_totals", "none", "no gaps")], "section STRING, key STRING, value STRING").write.mode("append").saveAsTable(OUT)
+COMMIT = "ced777e93ad4d92ce3b011ee7b3e5a31935a57a2"
+ctx = dbutils.notebook.entry_point.getDbutils().notebook().getContext()
+HOST, TOKEN = ctx.apiUrl().get().rstrip("/"), ctx.apiToken().get()
+rows = []
+
+
+def api(path, data=None):
+    req = Request(HOST + "/api/2.2/jobs/" + path, data=None if data is None else json.dumps(data).encode(),
+                  headers={"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"})
+    try:
+        with urlopen(req, timeout=30) as r:
+            return json.load(r)
+    except HTTPError as exc:
+        raise RuntimeError(f"{path.split('?')[0]} HTTP {exc.code} {exc.read()[:200]}")
+
+
+for venue in ("gate", "okx", "bitget", "kucoin", "mexc"):
+    name = f"Rupaiyya candles {venue} v1"
+    try:
+        found = [j for j in api("list?" + urlencode({"name": name, "limit": 25})).get("jobs", []) if j["settings"]["name"] == name]
+        if len(found) != 1:
+            rows.append(("job_commit", venue, f"skipped: {len(found)} matching jobs"))
+            continue
+        job_id = found[0]["job_id"]
+        s = api(f"get?job_id={job_id}")["settings"]
+        git = s.get("git_source")
+        before = git.get("git_commit") if git else None
+        if not git:
+            rows.append(("job_commit", venue, f"job {job_id} has no git_source; before=None; not changed"))
+            continue
+        git = dict(git)
+        git.pop("git_branch", None)
+        git["git_commit"] = COMMIT
+        api("update", {"job_id": job_id, "new_settings": {"git_source": git}})
+        after = api(f"get?job_id={job_id}")["settings"]
+        rows.append(("job_commit", venue, f"job {job_id} before={before} after={after['git_source'].get('git_commit')} pause={after.get('schedule', {}).get('pause_status')}"))
+    except Exception as exc:
+        rows.append(("job_commit", venue, f"error {type(exc).__name__}: {str(exc)[:300]}"))
+
+spark.createDataFrame(rows, "section STRING, key STRING, value STRING").write.mode("append").saveAsTable(OUT)
