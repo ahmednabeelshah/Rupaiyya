@@ -1,48 +1,30 @@
 # Databricks notebook source
-"""v8: point existing collector jobs at collector commit da6a2a1 (git_source.git_commit only). No schedule or pause changes. Output: workspace.default.rupaiyya_bridge_probe."""
-import json
-from urllib.error import HTTPError
-from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+"""v9: read-only Gate 5m gap classification. Does not touch jobs, checkpoints or candles.
+Classes: unfilled_month (gap touches a month whose checkpoint is not 'saved' yet: the collector will fill it),
+short_in_saved (< 288 slots inside saved months: most likely no-trade buckets, unavailable),
+long_in_saved (>= 288 slots inside saved months: candidates for refetch/verification).
+Output: workspace.default.rupaiyya_bridge_probe, section 'gap_class'."""
+from pyspark.sql import functions as F
+from pyspark.sql.window import Window
 
 OUT = "workspace.default.rupaiyya_bridge_probe"
-COMMIT = "da6a2a116ca246e99b6c1cd7cd8da229df87da3f"
-ctx = dbutils.notebook.entry_point.getDbutils().notebook().getContext()
-HOST, TOKEN = ctx.apiUrl().get().rstrip("/"), ctx.apiToken().get()
-rows = []
+SLOT = 300000
 
-
-def api(path, data=None):
-    req = Request(HOST + "/api/2.2/jobs/" + path, data=None if data is None else json.dumps(data).encode(),
-                  headers={"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"})
-    try:
-        with urlopen(req, timeout=30) as r:
-            return json.load(r)
-    except HTTPError as exc:
-        raise RuntimeError(f"{path.split('?')[0]} HTTP {exc.code} {exc.read()[:200]}")
-
-
-for venue in ("gate", "okx", "bitget", "kucoin", "mexc"):
-    name = f"Rupaiyya candles {venue} v1"
-    try:
-        found = [j for j in api("list?" + urlencode({"name": name, "limit": 25})).get("jobs", []) if j["settings"]["name"] == name]
-        if len(found) != 1:
-            rows.append(("job_commit", venue, f"skipped: {len(found)} matching jobs"))
-            continue
-        job_id = found[0]["job_id"]
-        s = api(f"get?job_id={job_id}")["settings"]
-        git = s.get("git_source")
-        before = git.get("git_commit") if git else None
-        if not git:
-            rows.append(("job_commit", venue, f"job {job_id} has no git_source; before=None; not changed"))
-            continue
-        git = dict(git)
-        git.pop("git_branch", None)
-        git["git_commit"] = COMMIT
-        api("update", {"job_id": job_id, "new_settings": {"git_source": git}})
-        after = api(f"get?job_id={job_id}")["settings"]
-        rows.append(("job_commit", venue, f"job {job_id} before={before} after={after['git_source'].get('git_commit')} pause={after.get('schedule', {}).get('pause_status')}"))
-    except Exception as exc:
-        rows.append(("job_commit", venue, f"error {type(exc).__name__}: {str(exc)[:300]}"))
-
-spark.createDataFrame(rows, "section STRING, key STRING, value STRING").write.mode("append").saveAsTable(OUT)
+c = spark.table("workspace.default.rupaiyya_candles_gate").where("timeframe = '5m'").select("market_type", "native_id", "ts_ms")
+w = Window.partitionBy("market_type", "native_id").orderBy("ts_ms")
+gaps = (c.withColumn("prev", F.lag("ts_ms").over(w))
+         .where(F.col("ts_ms") - F.col("prev") > SLOT)
+         .select("market_type", "native_id",
+                 ((F.col("ts_ms") - F.col("prev")) / SLOT - 1).cast("long").alias("slots"),
+                 F.date_format(F.to_timestamp(F.from_unixtime((F.col("prev") + SLOT) / 1000)), "yyyy-MM-01").alias("m_start"),
+                 F.date_format(F.to_timestamp(F.from_unixtime((F.col("ts_ms") - SLOT) / 1000)), "yyyy-MM-01").alias("m_end")))
+saved = spark.table("workspace.default.rupaiyya_ckpt_gate").where("state = 'saved'").select("market_type", "native_id", "month")
+a = saved.withColumnRenamed("month", "m_start").withColumn("s_ok", F.lit(1))
+b = saved.withColumnRenamed("month", "m_end").withColumn("e_ok", F.lit(1))
+j = (gaps.join(a, ["market_type", "native_id", "m_start"], "left").join(b, ["market_type", "native_id", "m_end"], "left")
+         .withColumn("cls", F.when(F.col("s_ok").isNull() | F.col("e_ok").isNull(), "unfilled_month")
+                             .when(F.col("slots") < 288, "short_in_saved").otherwise("long_in_saved")))
+res = (j.groupBy("market_type", "cls").agg(F.count("*").alias("gaps"), F.sum("slots").alias("slots"),
+                                           F.countDistinct("native_id").alias("markets")).collect())
+rows = [("gap_class", f"gate:{r.market_type}:{r.cls}", f"gaps={r.gaps} slots={r.slots} markets={r.markets}") for r in res]
+spark.createDataFrame(rows or [("gap_class", "gate", "no gaps")], "section STRING, key STRING, value STRING").write.mode("append").saveAsTable(OUT)
