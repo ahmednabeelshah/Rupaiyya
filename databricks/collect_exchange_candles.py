@@ -15,7 +15,7 @@ from pyspark.sql import functions as F
 
 dbutils.widgets.text("venue", "gate")
 VENUE = dbutils.widgets.get("venue")
-RPS, WORKERS = {"gate": (12, 12), "okx": (8, 6), "bitget": (8, 6), "kucoin": (5, 4), "mexc": (6, 4)}[VENUE]
+RPS, WORKERS = {"gate": (12, 12), "okx": (8, 6), "bitget": (8, 6), "kucoin": (12, 8), "mexc": (6, 4)}[VENUE]
 TABLE = f"workspace.default.rupaiyya_candles_{VENUE}"
 CKPT = f"workspace.default.rupaiyya_ckpt_{VENUE}"
 LOG = "workspace.default.rupaiyya_backfill_log"
@@ -26,18 +26,21 @@ RUN_ID = uuid.uuid4().hex[:12]
 NOW = int(time.time())
 DEADLINE = time.monotonic() + 1400
 MAJORS = ("BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "ADA", "AVAX", "LINK", "LTC")
+# Verified 2026-12-05: first month in which the exchange API still serves 5m candles. Earlier months are final.
+DEPTH_FLOOR = {("mexc", "spot"): "2025-12-01", ("mexc", "perp"): "2025-12-01", ("kucoin", "perp"): "2024-10-01"}
+FINAL_STATES = ("saved", "no_archive", "no_data_returned", "no_valid_rows", "unavailable_depth")
 lock, next_slot = threading.Lock(), [0.0]
 stop = threading.Event()
 
 
-def get(url, raw=False):
+def get(url, raw=False, timeout=25):
     for attempt in range(5):
         with lock:
             slot = max(next_slot[0], time.monotonic())
             next_slot[0] = slot + 1.0 / RPS
         time.sleep(max(0, slot - time.monotonic()))
         try:
-            with urlopen(Request(url, headers={"User-Agent": "rupaiyya-research"}), timeout=25) as r:
+            with urlopen(Request(url, headers={"User-Agent": "rupaiyya-research"}), timeout=timeout) as r:
                 body = r.read()
             if raw:
                 return body
@@ -147,6 +150,21 @@ def api_rows(kind, sym, start, end):
     return rows
 
 
+def gate_deals_5m(sym, stamp):
+    """Official Gate spot deals file -> 5m candles. Verified on BTC_USDT 2024-05: OHLC match archive, volume = base amount.
+    Columns: ts (float seconds), id, price, amount, side. Buckets without trades produce no candle."""
+    body = get(f"https://download.gatedata.org/spot/deals/{stamp}/{sym}-{stamp}.csv.gz", raw=True, timeout=180)
+    if body is None:
+        return None
+    d = pd.read_csv(io.BytesIO(gzip.decompress(body)), header=None, usecols=range(4), names=["ts", "id", "price", "amount"])
+    if d.empty:
+        return None
+    d = d.sort_values(["ts", "id"], kind="stable")
+    d["b"] = (d.ts // 300 * 300).astype("int64")
+    g = d.groupby("b").agg(open=("price", "first"), high=("price", "max"), low=("price", "min"), close=("price", "last"), volume=("amount", "sum")).reset_index()
+    return g[["b", "open", "high", "low", "close", "volume"]].to_numpy(float)
+
+
 def month_bounds(month):
     start = datetime.fromisoformat(month).replace(tzinfo=timezone.utc)
     end = start.replace(year=start.year + start.month // 12, month=start.month % 12 + 1)
@@ -159,16 +177,23 @@ def run(task):
         return task, None, "deferred", 0
     start, end = month_bounds(month)
     current = end > NOW
+    floor = DEPTH_FLOOR.get((VENUE, "spot" if kind == "spot" else "perp"))
+    if floor and month < floor:
+        return task, None, "unavailable_depth", 0
     try:
         if VENUE == "gate" and not current:
             folder = {"spot": "spot", "perpetual": "futures_usdt", "inverse_perpetual": "futures_btc"}[kind]
             stamp = month[:7].replace("-", "")
             body = get(f"https://download.gatedata.org/{folder}/candlesticks_5m/{stamp}/{sym}-{stamp}.csv.gz", raw=True)
-            if body is None:
-                return task, None, "pending_publication" if NOW - end < 45 * 86400 else "no_archive", 0
-            # Gate archive column order: ts, volume, close, high, low, open
-            v = pd.read_csv(io.BytesIO(gzip.decompress(body)), header=None, usecols=range(6)).to_numpy(float)[:, [0, 5, 3, 4, 2, 1]]
-            source = "official_archive_5m"
+            if body is not None:
+                # Gate archive column order: ts, volume, close, high, low, open
+                v = pd.read_csv(io.BytesIO(gzip.decompress(body)), header=None, usecols=range(6)).to_numpy(float)[:, [0, 5, 3, 4, 2, 1]]
+                source = "official_archive_5m"
+            else:
+                v = gate_deals_5m(sym, stamp) if kind == "spot" else None
+                if v is None:
+                    return task, None, "pending_publication" if NOW - end < 45 * 86400 else "no_archive", 0
+                source = "official_deals_5m"
         else:
             rows = api_rows(kind, sym, start, min(end, NOW))
             v = np.asarray(rows, dtype=float).reshape(-1, 6)
@@ -211,7 +236,7 @@ found = markets()
 months = [f"{y}-{m:02d}-01" for y in range(2021, datetime.now(timezone.utc).year + 1) for m in range(1, 13)]
 months = [m for m in months if month_bounds(m)[0] < NOW]
 final = {(r.market_type, r.native_id, r.month) for r in
-         spark.table(CKPT).where("state IN ('saved','no_archive','no_data_returned','no_valid_rows')").collect()}
+         spark.table(CKPT).where("state IN ({})".format(",".join(f"'{s}'" for s in FINAL_STATES))).collect()}
 queue = [(k, s, b, m) for k, s, b, listed in found for m in months
          if month_bounds(m)[1] > listed and (k, s, m) not in final]
 current_month = months[-1]
