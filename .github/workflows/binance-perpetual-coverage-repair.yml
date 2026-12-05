@@ -37,35 +37,143 @@ jobs:
           import csv, hashlib, io, json, os, time, zipfile
           import numpy as np
           from numba import njit
-          
-          @njit(nogil=True)
-          def valid_candles(data):
-              valid = np.zeros(len(data), dtype=np.bool_)
-              for index in range(len(data)):
-                  o, h, l, c, v = data[index]
-                  valid[index] = (np.isfinite(o) and np.isfinite(h) and np.isfinite(l)
-                                  and np.isfinite(c) and np.isfinite(v)
-                                  and 0 < l <= min(o, c) <= max(o, c) <= h and v >= 0)
-              return valid
-          
-          valid_candles(np.empty((0, 5), dtype=np.float64))
-          from datetime import date, datetime, timezone
+          from base64 import b64encode
+          from collections import defaultdict
+          from concurrent.futures import ThreadPoolExecutor
+          from datetime import datetime, timedelta, timezone
           from urllib.error import HTTPError, URLError
           from urllib.parse import urlencode
           from urllib.request import Request, urlopen
-          from base64 import b64encode
-          
+
+          @njit(nogil=True)
+          def valid_candles(data):
+              valid = np.zeros(len(data), dtype=np.bool_)
+              for i in range(len(data)):
+                  o, h, l, c, v = data[i]
+                  valid[i] = (np.isfinite(o) and np.isfinite(h) and np.isfinite(l)
+                              and np.isfinite(c) and np.isfinite(v)
+                              and 0 < l <= min(o, c) <= max(o, c) <= h and v >= 0)
+              return valid
+
+          valid_candles(np.empty((0, 5), dtype=np.float64))
           table = "workspace.default.rupaiyya_historical_candles"
+          archive_job_id = 238034249970474
+          host = os.environ["DATABRICKS_HOST"].strip().rstrip("/")
+          client = os.environ["DATABRICKS_CLIENT_ID"].strip()
+          secret = os.environ["DATABRICKS_CLIENT_SECRET"].strip()
+          warehouse = os.environ["DATABRICKS_WAREHOUSE_ID"].strip()
+          auth = b64encode(f"{client}:{secret}".encode()).decode()
+
+          def request(url, headers, data=None, absolute=False):
+              target = url if absolute else host + url
+              for attempt in range(7):
+                  try:
+                      with urlopen(Request(target, data, headers), timeout=60) as response:
+                          return json.load(response)
+                  except HTTPError as exc:
+                      if exc.code not in (408, 429, 500, 502, 503, 504) or attempt == 6:
+                          raise
+                  except (URLError, TimeoutError, OSError):
+                      if attempt == 6:
+                          raise
+                  delay = min(60, 3 * 2 ** attempt)
+                  print(f"Transient request failure; retrying in {delay}s", flush=True)
+                  time.sleep(delay)
+
+          token = request("/oidc/v1/token", {"Authorization": "Basic " + auth},
+                          urlencode({"grant_type": "client_credentials", "scope": "all-apis"}).encode())["access_token"]
+          headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+
+          def sql(statement):
+              path = "/api/2.0/sql/statements"
+              answer = request(path, headers, json.dumps({
+                  "warehouse_id": warehouse, "statement": statement, "wait_timeout": "30s"
+              }).encode())
+              for _ in range(120):
+                  state = answer["status"]["state"]
+                  if state == "SUCCEEDED":
+                      result = answer.get("result", {})
+                      rows = result.get("data_array", [])
+                      while result.get("next_chunk_internal_link"):
+                          result = request(result["next_chunk_internal_link"], headers, absolute=True)
+                          rows.extend(result.get("data_array", []))
+                      return rows
+                  if state not in ("PENDING", "RUNNING"):
+                      error = answer["status"].get("error", {})
+                      raise RuntimeError(f"Databricks {state}: {error.get('error_code')} {error.get('message', '')[:500]}")
+                  time.sleep(5)
+                  answer = request(path + "/" + answer["statement_id"], headers)
+              raise TimeoutError("Databricks statement did not complete")
+
+          def archive_writer_active():
+              result = request(
+                  f"/api/2.1/jobs/runs/list?job_id={archive_job_id}&active_only=true&limit=20",
+                  headers
+              )
+              active_states = {"PENDING", "RUNNING", "TERMINATING", "WAITING"}
+              return [run for run in result.get("runs", [])
+                      if run.get("state", {}).get("life_cycle_state") in active_states]
+
+          def wait_for_archive_idle():
+              while True:
+                  runs = archive_writer_active()
+                  if not runs:
+                      print("Archive downloader idle; proceeding with a small repair batch.", flush=True)
+                      return
+                  ids = [run.get("run_id") for run in runs]
+                  print(f"Waiting for archive downloader run(s) {ids} to finish before touching shared table.", flush=True)
+                  time.sleep(60)
+
+          predicate = "venue='binance' AND market_type='perpetual' AND timeframe='5m'"
+          metadata = f"SELECT native_id, MAX(symbol) symbol, MAX(base) base FROM {table} WHERE {predicate} GROUP BY native_id"
+          count_query = f"SELECT COUNT(DISTINCT native_id), COUNT(*) FROM {table} WHERE {predicate}"
+          gap_query = f"""WITH bars AS (
+            SELECT DISTINCT native_id, ts_ms FROM {table} WHERE {predicate}
+          ), ordered AS (
+            SELECT native_id, ts_ms, LAG(ts_ms) OVER (PARTITION BY native_id ORDER BY ts_ms) prev
+            FROM bars
+          )
+          SELECT native_id, prev+300000, ts_ms-300000 FROM ordered
+          WHERE ts_ms-prev>300000 ORDER BY native_id, prev"""
+
+          wait_for_archive_idle()
+          print("Saved contracts and rows before repair:", sql(count_query), flush=True)
+          intervals = [(s, int(a), int(b)) for s, a, b in sql(gap_query)]
+          print("Initial gaps:", len(intervals), "contracts:", len({s for s, _, _ in intervals}),
+                "missing candles:", sum((b-a)//300000+1 for _, a, b in intervals), flush=True)
+
+          tasks = defaultdict(dict)
+          for symbol, first, last in intervals:
+              cursor = first
+              while cursor <= last:
+                  day = datetime.fromtimestamp(cursor/1000, timezone.utc).date()
+                  next_day = int(datetime.combine(day + timedelta(days=1), datetime.min.time(), timezone.utc).timestamp())*1000
+                  end = min(last, next_day-300000)
+                  tasks[symbol, day.isoformat()[:7]].setdefault(day.isoformat(), []).append((cursor, end))
+                  cursor = end + 300000
+
           def fetch(url):
-              with urlopen(url, timeout=30) as response:
-                  return response.read()
-          
+              for attempt in range(6):
+                  try:
+                      with urlopen(url, timeout=45) as response:
+                          return response.read()
+                  except HTTPError as exc:
+                      if exc.code == 404:
+                          raise
+                      if exc.code not in (408, 429, 500, 502, 503, 504) or attempt == 5:
+                          raise
+                  except (URLError, TimeoutError, OSError):
+                      if attempt == 5:
+                          raise
+                  delay = min(45, 2 * 2 ** attempt)
+                  time.sleep(delay)
+
           def archive(symbol, period, stamp):
               url = f"https://data.binance.vision/data/futures/um/{period}/klines/{symbol}/5m/{symbol}-5m-{stamp}.zip"
               try:
                   raw = fetch(url)
-              except HTTPError as error:
-                  if error.code == 404:
+              except HTTPError as exc:
+                  if exc.code == 404:
                       return []
                   raise
               expected = fetch(url + ".CHECKSUM").decode().split()[0].lower()
@@ -75,67 +183,10 @@ jobs:
                   name, = zipped.namelist()
                   with zipped.open(name) as stream:
                       return [row for row in csv.reader(io.TextIOWrapper(stream)) if row and row[0].isdigit()]
-          
-          host = os.environ["DATABRICKS_HOST"].strip().rstrip("/")
-          client = os.environ["DATABRICKS_CLIENT_ID"].strip()
-          secret = os.environ["DATABRICKS_CLIENT_SECRET"].strip()
-          warehouse = os.environ["DATABRICKS_WAREHOUSE_ID"].strip()
-          auth = b64encode(f"{client}:{secret}".encode()).decode()
-          def request(path, headers, data=None):
-              with urlopen(Request(host + path, data, headers), timeout=55) as response:
-                  return json.load(response)
-          
-          token = request("/oidc/v1/token", {"Authorization": "Basic " + auth},
-                          urlencode({"grant_type": "client_credentials", "scope": "all-apis"}).encode())["access_token"]
-          headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
-          def sql(statement):
-              path = "/api/2.0/sql/statements"
-              answer = request(path, headers, json.dumps({"warehouse_id": warehouse, "statement": statement, "wait_timeout": "30s"}).encode())
-              for _ in range(120):
-                  state = answer["status"]["state"]
-                  if state == "SUCCEEDED":
-                      result = answer.get("result", {})
-                      rows = result.get("data_array", [])
-                      while result.get("next_chunk_internal_link"):
-                          result = request(result["next_chunk_internal_link"], headers)
-                          rows.extend(result.get("data_array", []))
-                      return rows
-                  if state not in ("PENDING", "RUNNING"):
-                      error = answer["status"].get("error", {})
-                      raise RuntimeError(f"Databricks {state}: {error.get('error_code')} {error.get('message', '')[:500]}")
-                  time.sleep(5)
-                  answer = request(path + "/" + answer["statement_id"], headers)
-              raise TimeoutError("Databricks statement did not complete")
-          
-          from collections import defaultdict
-          from concurrent.futures import ThreadPoolExecutor
-          from datetime import timedelta
-          
-          predicate = "venue='binance' AND market_type='perpetual' AND timeframe='5m'"
-          metadata = f"SELECT native_id, MAX(symbol) symbol, MAX(base) base FROM {table} WHERE {predicate} GROUP BY native_id"
-          audit = sql(f"SELECT COUNT(DISTINCT native_id), COUNT(*) FROM {table} WHERE {predicate}")
-          print("Saved contracts and rows before repair:", audit, flush=True)
-          gap_query = f"""WITH distinct_bars AS (SELECT DISTINCT native_id, ts_ms FROM {table} WHERE {predicate}), g AS (
-            SELECT native_id, ts_ms, LAG(ts_ms) OVER (PARTITION BY native_id ORDER BY ts_ms) AS prev
-            FROM distinct_bars
-          )
-          SELECT native_id, prev+300000, ts_ms-300000 FROM g WHERE ts_ms-prev>300000 ORDER BY native_id, prev"""
-          intervals = [(s,int(a),int(b)) for s,a,b in sql(gap_query)]
-          print("Initial gaps:", len(intervals), "contracts:", len({s for s,_,_ in intervals}),
-                "missing candles:", sum((b-a)//300000+1 for _,a,b in intervals), flush=True)
-          tasks = defaultdict(dict)
-          for symbol, first, last in intervals:
-              cursor = first
-              while cursor <= last:
-                  day = datetime.fromtimestamp(cursor/1000, timezone.utc).date()
-                  next_day = int(datetime.combine(day + timedelta(days=1), datetime.min.time(), timezone.utc).timestamp())*1000
-                  end = min(last, next_day-300000)
-                  tasks[symbol,day.isoformat()[:7]].setdefault(day.isoformat(), []).append((cursor,end))
-                  cursor = end+300000
-          
+
           def collect(task):
               (symbol, month), days = task
-              wanted = {ts for ranges in days.values() for a,b in ranges for ts in range(a,b+1,300000)}
+              wanted = {ts for ranges in days.values() for a, b in ranges for ts in range(a, b+1, 300000)}
               found = {}
               def read(period, stamp, pending):
                   try:
@@ -148,31 +199,33 @@ jobs:
                           ts = candidates[index][0]
                           o, h, l, c, v = map(float, data[index])
                           found[ts] = dict(native_id=symbol, ts_ms=ts, open=o, high=h, low=l, close=c, volume=v)
-                  except (OSError, ValueError, zipfile.BadZipFile) as error:
-                      print(f"Archive read failed for {symbol} {stamp}: {type(error).__name__}", flush=True)
+                  except (HTTPError, OSError, ValueError, zipfile.BadZipFile) as exc:
+                      print(f"Archive unavailable/invalid for {symbol} {stamp}: {type(exc).__name__}: {exc}", flush=True)
               read("monthly", month, wanted)
               for day, ranges in days.items():
-                  pending = {ts for a,b in ranges for ts in range(a,b+1,300000) if ts not in found}
+                  pending = {ts for a, b in ranges for ts in range(a, b+1, 300000) if ts not in found}
                   if pending:
                       read("daily", day, pending)
               return list(found.values())
-          
-          def merge_once(values):
-              incoming = json.dumps(values, separators=(",", ":"))
-              sql(f"""MERGE INTO {table} t USING (
-              SELECT v.*, m.symbol, m.base FROM (
-                  SELECT INLINE(FROM_JSON('{incoming}', 'ARRAY<STRUCT<native_id:STRING,ts_ms:BIGINT,open:DOUBLE,high:DOUBLE,low:DOUBLE,close:DOUBLE,volume:DOUBLE>>'))
-              ) v JOIN ({metadata}) m ON v.native_id=m.native_id
-              ) s ON t.venue='binance' AND t.market_type='perpetual' AND t.timeframe='5m'
-              AND t.native_id=s.native_id AND t.ts_ms=s.ts_ms
-              WHEN NOT MATCHED THEN INSERT (venue,market_type,native_id,symbol,base,timeframe,ts_ms,open,high,low,close,volume)
-              VALUES ('binance','perpetual',s.native_id,s.symbol,s.base,'5m',s.ts_ms,s.open,s.high,s.low,s.close,s.volume)""")
-          
+
           def merge(values):
+              incoming = json.dumps(values, separators=(",", ":")).replace("'", "''")
+              statement = f"""MERGE INTO {table} t USING (
+                SELECT v.*, m.symbol, m.base FROM (
+                  SELECT INLINE(FROM_JSON('{incoming}',
+                    'ARRAY<STRUCT<native_id:STRING,ts_ms:BIGINT,open:DOUBLE,high:DOUBLE,low:DOUBLE,close:DOUBLE,volume:DOUBLE>>')
+                  )
+                ) v JOIN ({metadata}) m ON v.native_id=m.native_id
+              ) s ON t.venue='binance' AND t.market_type='perpetual' AND t.timeframe='5m'
+                AND t.native_id=s.native_id AND t.ts_ms=s.ts_ms
+              WHEN NOT MATCHED THEN INSERT (venue,market_type,native_id,symbol,base,timeframe,ts_ms,open,high,low,close,volume)
+                VALUES ('binance','perpetual',s.native_id,s.symbol,s.base,'5m',s.ts_ms,s.open,s.high,s.low,s.close,s.volume)"""
               for attempt in range(8):
                   try:
-                      return merge_once(values)
-                  except (RuntimeError, URLError, TimeoutError, OSError) as exc:
+                      wait_for_archive_idle()
+                      sql(statement)
+                      return
+                  except (RuntimeError, HTTPError, URLError, TimeoutError, OSError) as exc:
                       transient = ("DELTA_CONCURRENT" in str(exc) or
                                    isinstance(exc, HTTPError) and exc.code in (408, 429, 500, 502, 503, 504) or
                                    isinstance(exc, (URLError, TimeoutError, OSError)) and not isinstance(exc, HTTPError))
@@ -182,23 +235,27 @@ jobs:
                       print(f"Transient merge failure ({type(exc).__name__}); retrying in {delay}s", flush=True)
                       time.sleep(delay)
 
-          batch = []
-          processed = 0
+          batch, processed = [], 0
           with ThreadPoolExecutor(max_workers=24) as pool:
               for values in pool.map(collect, tasks.items()):
                   batch.extend(values)
-                  while len(batch) >= 40000:
-                      merge(batch[:40000])
-                      del batch[:40000]
-                      processed += 40000
-                      print("Validated and merged", processed, flush=True)
-          if batch:
-              merge(batch)
-              processed += len(batch)
-          remaining = [(s,int(a),int(b)) for s,a,b in sql(gap_query)]
-          print("Saved contracts and rows after repair:", sql(f"SELECT COUNT(DISTINCT native_id), COUNT(*) FROM {table} WHERE {predicate}"), flush=True)
-          print("Total validated and merged:", processed, "Remaining contracts:", len({s for s,_,_ in remaining}),
-                "Remaining missing candles:", sum((b-a)//300000+1 for _,a,b in remaining), flush=True)
+                  while len(batch) >= 10000:
+                      merge(batch[:10000])
+                      del batch[:10000]
+                      processed += 10000
+                      if processed % 100000 == 0:
+                          print("Validated and merged candidate candles:", processed,
+                                "Current gap audit:", len(sql(gap_query)), flush=True)
+              if batch:
+                  merge(batch)
+                  processed += len(batch)
+
+          wait_for_archive_idle()
+          remaining = [(s, int(a), int(b)) for s, a, b in sql(gap_query)]
+          print("Saved contracts and rows after repair:", sql(count_query), flush=True)
+          print("Total validated and merged candidate candles:", processed,
+                "Remaining contracts:", len({s for s, _, _ in remaining}),
+                "Remaining missing candles:", sum((b-a)//300000+1 for _, a, b in remaining), flush=True)
           if remaining:
               raise SystemExit("Some candles remain unfilled; see archive warnings and counts.")
           PY
