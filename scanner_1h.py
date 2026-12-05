@@ -27,7 +27,7 @@ SETUPS = {
 def http(url, data=None, headers=None):
     for attempt in range(4):
         try:
-            hdrs = {'User-Agent': 'Mozilla/5.0', 'x-region': 'ap-northeast-1', **(headers or {})}
+            hdrs = {'User-Agent': 'RupaiyyaScanner/1.0', 'x-region': 'ap-northeast-1', **(headers or {})}
             with urlopen(Request(url, data, hdrs), timeout=20) as response:
                 return json.load(response)
         except HTTPError as exc:
