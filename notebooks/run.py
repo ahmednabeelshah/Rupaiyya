@@ -1,12 +1,12 @@
 # Databricks notebook source
-"""v7: point existing collector jobs at the new collector commit (git_source.git_commit only). No schedule or pause changes. Output: workspace.default.rupaiyya_bridge_probe."""
+"""v8: point existing collector jobs at collector commit da6a2a1 (git_source.git_commit only). No schedule or pause changes. Output: workspace.default.rupaiyya_bridge_probe."""
 import json
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 OUT = "workspace.default.rupaiyya_bridge_probe"
-COMMIT = "ced777e93ad4d92ce3b011ee7b3e5a31935a57a2"
+COMMIT = "da6a2a116ca246e99b6c1cd7cd8da229df87da3f"
 ctx = dbutils.notebook.entry_point.getDbutils().notebook().getContext()
 HOST, TOKEN = ctx.apiUrl().get().rstrip("/"), ctx.apiToken().get()
 rows = []
