@@ -1,0 +1,43 @@
+name: Rupaiyya exact S01 S02 hourly scanner
+on:
+  push:
+    branches: [main]
+    paths: ['scanner_1h.py', '.github/workflows/scanner_1h.yml']
+  schedule:
+    - cron: '2 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Read markets and compute without persistent writes'
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-exact-1h-scanner
+  cancel-in-progress: false
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install firebase-admin==6.6.0
+      - name: Compile scanner
+        run: python -m py_compile scanner_1h.py
+      - name: Run exact closed-hour setups
+        env:
+          DRY_RUN: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+        run: |
+          if [ "$DRY_RUN" = 'true' ]; then
+            python scanner_1h.py --dry-run
+          else
+            python scanner_1h.py
+          fi
