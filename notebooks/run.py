@@ -1,5 +1,5 @@
 # Databricks notebook source
-"""Probe v3. Read-only except one step: pause MEXC job (0 rows, wastes a run slot). Output: workspace.default.rupaiyya_bridge_probe."""
+"""v4: free run slots (workspace limit 5), then read-only probes. Output: workspace.default.rupaiyya_bridge_probe."""
 import json
 import time
 from datetime import datetime, timezone
@@ -30,6 +30,27 @@ def section(name, fn):
     save()
 
 
+def set_schedule(job_id, label, cron=None, pause=None):
+    settings = api("GET", "/api/2.2/jobs/get", query={"job_id": job_id})["settings"]
+    sched = dict(settings.get("schedule") or {})
+    before = f"{sched.get('quartz_cron_expression')} {sched.get('pause_status')}"
+    if cron:
+        sched["quartz_cron_expression"] = cron
+    if pause:
+        sched["pause_status"] = pause
+    sched.setdefault("timezone_id", "UTC")
+    api("POST", "/api/2.2/jobs/update", body={"job_id": job_id, "new_settings": {"schedule": sched}})
+    add("action", label, f"before=[{before}] after=[{sched.get('quartz_cron_expression')} {sched.get('pause_status')}]")
+
+
+def free_slots():
+    # Limit 5 active runs. Binance (continuous) + gate + kucoin + one of okx/bitget leaves a slot for the bridge.
+    set_schedule(103398777553245, "validation_agent_paused", pause="PAUSED")  # fails every 15 min, backtest-adjacent
+    set_schedule(400929947972633, "mexc_paused", pause="PAUSED")  # 0 rows: API has no old 5m history
+    set_schedule(417735199095274, "okx_hourly_at_05", cron="0 5 * * * ?")
+    set_schedule(1042113931087060, "bitget_hourly_at_35", cron="0 35 * * * ?")
+
+
 def fetch(url, head=160):
     time.sleep(0.2)
     try:
@@ -54,18 +75,6 @@ def count_json(s, body, path):
         return len(data)
     except Exception:
         return f"{s} {body[:60]!r}"
-
-
-def pause_mexc():
-    job_id = 400929947972633
-    settings = api("GET", "/api/2.2/jobs/get", query={"job_id": job_id})["settings"]
-    sched = dict(settings.get("schedule") or {})
-    if sched.get("pause_status") == "PAUSED":
-        add("action", "mexc_job", "already_paused")
-        return
-    sched["pause_status"] = "PAUSED"
-    api("POST", "/api/2.2/jobs/update", body={"job_id": job_id, "new_settings": {"schedule": sched}})
-    add("action", "mexc_job", "paused: API returns no 5m history before recent window; 0 rows in 734 tasks")
 
 
 def depth():
@@ -124,7 +133,7 @@ def bybit():
         add("bybit_src", key, f"{s} len={length} read={n} {body[:500]!r}")
 
 
-section("action", pause_mexc)
+section("action", free_slots)
 section("gate_ckpt", gate_checkpoints)
 section("depth", depth)
 section("gate_src", gate_sources)
