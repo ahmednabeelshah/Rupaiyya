@@ -16,6 +16,7 @@ jobs:
   run-databricks:
     if: github.event_name == 'push' || startsWith(github.event.comment.body, '/run')
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     env:
       DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
       DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
@@ -26,28 +27,38 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Databricks CLI
-        uses: databricks/setup-cli@main
-
-      - name: Sync Notebooks to Databricks Workspace
-        if: github.event_name == 'push' && hashFiles('notebooks/**') != ''
+      - name: Get OAuth Token & Execute SQL
+        id: run_sql
         run: |
-          databricks workspace import-dir ./notebooks /Shared/github-sync --overwrite
+          HOST=$(echo "$DATABRICKS_HOST" | tr -d '[:space:]' | sed 's:/*$::')
+          WID=$(echo "$DATABRICKS_WAREHOUSE_ID" | tr -d '[:space:]')
+          CID=$(echo "$DATABRICKS_CLIENT_ID" | tr -d '[:space:]')
+          CSEC=$(echo "$DATABRICKS_CLIENT_SECRET" | tr -d '[:space:]')
 
-      - name: Execute SQL on Databricks
-        if: github.event_name == 'issue_comment' || hashFiles('queries/latest.sql') != ''
-        run: |
+          echo "Requesting OAuth token from $HOST..."
+          TOKEN_RES=$(curl -sS --max-time 20 -X POST "$HOST/oidc/v1/token" \
+            -u "$CID:$CSEC" \
+            -d "grant_type=client_credentials&scope=all-apis")
+
+          ACCESS_TOKEN=$(echo "$TOKEN_RES" | jq -r '.access_token // empty')
+          if [ -z "$ACCESS_TOKEN" ]; then
+            echo "OAuth Error: $TOKEN_RES" > result.json
+            exit 0
+          fi
+
           if [ "${{ github.event_name }}" == "issue_comment" ]; then
             SQL_QUERY=$(echo "${{ github.event.comment.body }}" | sed 's/^\/run[[:space:]]*//')
           else
             SQL_QUERY=$(cat queries/latest.sql)
           fi
 
-          PAYLOAD=$(jq -n --arg wid "$DATABRICKS_WAREHOUSE_ID" --arg stmt "$SQL_QUERY" \
+          PAYLOAD=$(jq -n --arg wid "$WID" --arg stmt "$SQL_QUERY" \
             '{warehouse_id: $wid, statement: $stmt, wait_timeout: "30s"}')
 
-          RESPONSE=$(databricks api post /api/2.0/sql/statements --json "$PAYLOAD")
-          echo "$RESPONSE" > result.json
+          curl -sS --max-time 45 -X POST "$HOST/api/2.0/sql/statements" \
+            -H "Authorization: Bearer $ACCESS_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD" > result.json
 
       - name: Post Result Back to GitHub Issue
         if: github.event_name == 'issue_comment'
