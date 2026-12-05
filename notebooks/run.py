@@ -1,56 +1,36 @@
 # Databricks notebook source
-"""Read-only probe: official source depth per exchange, plus Binance backfill run status."""
-import json, gzip, urllib.request
-from datetime import datetime, timezone
+"""Idempotently create/update and launch one candle job per exchange. Records links in a table."""
+from databricks.sdk import WorkspaceClient
 
-s = int(datetime(2021, 1, 2, tzinfo=timezone.utc).timestamp())
-e = s + 6000
-P = {
- "gate_arch_spot": "https://download.gatedata.org/spot/candlesticks_5m/202101/BTC_USDT-202101.csv.gz",
- "gate_arch_perp": "https://download.gatedata.org/futures_usdt/candlesticks_5m/202101/BTC_USDT-202101.csv.gz",
- "gate_arch_perp_nov": "https://download.gatedata.org/futures_usdt/candlesticks_5m/202611/BTC_USDT-202611.csv.gz",
- "okx_spot": f"https://www.okx.com/api/v5/market/history-candles?instId=BTC-USDT&bar=5m&after={e*1000}&limit=100",
- "okx_swap": f"https://www.okx.com/api/v5/market/history-candles?instId=BTC-USDT-SWAP&bar=5m&after={e*1000}&limit=100",
- "bitget_spot": f"https://api.bitget.com/api/v3/market/history-candles?category=SPOT&symbol=BTCUSDT&interval=5m&startTime={s*1000}&endTime={e*1000}&limit=100",
- "bitget_perp": f"https://api.bitget.com/api/v3/market/history-candles?category=USDT-FUTURES&symbol=BTCUSDT&interval=5m&startTime={s*1000}&endTime={e*1000}&limit=100",
- "mexc_spot": f"https://api.mexc.com/api/v3/klines?symbol=BTCUSDT&interval=5m&startTime={s*1000}&endTime={e*1000}&limit=20",
- "mexc_perp": f"https://contract.mexc.com/api/v1/contract/kline/BTC_USDT?interval=Min5&start={s}&end={e}",
- "kucoin_spot": f"https://api.kucoin.com/api/v1/market/candles?type=5min&symbol=BTC-USDT&startAt={s}&endAt={e}",
- "kucoin_perp": f"https://api-futures.kucoin.com/api/v1/kline/query?symbol=XBTUSDTM&granularity=5&from={s*1000}&to={e*1000}",
- "bybit_public_root": "https://public.bybit.com/",
- "bybit_kline_dir": "https://public.bybit.com/kline_for_metatrader4/BTCUSDT/2021/",
- "bybit_trading_dir": "https://public.bybit.com/trading/BTCUSDT/",
- "bybit_alt_api": f"https://api.bytick.com/v5/market/kline?category=linear&symbol=BTCUSDT&interval=5&start={s*1000}&limit=5",
- "htx_spot": "https://api.huobi.pro/market/history/kline?symbol=btcusdt&period=5min&size=3",
- "coinbase": f"https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=300&start={s}&end={e}",
- "bitfinex": f"https://api-pub.bitfinex.com/v2/candles/trade:5m:tBTCUSD/hist?start={s*1000}&limit=3&sort=1",
-}
+COMMIT = "08f118eb5e70fe1c2452b6f7a6c73107d273f1ce"
+SCHEMA = "venue STRING, market_type STRING, native_id STRING, symbol STRING, base STRING, timeframe STRING, ts_ms LONG, open DOUBLE, high DOUBLE, low DOUBLE, close DOUBLE, volume DOUBLE, source STRING"
+spark.sql("CREATE VOLUME IF NOT EXISTS workspace.default.rupaiyya_staging")
+w = WorkspaceClient()
+api = w.api_client.do
+host = w.config.host.rstrip("/")
 out = []
-for name, url in P.items():
+for offset, venue in enumerate(["gate", "okx", "bitget", "kucoin", "mexc"]):
     try:
-        r = urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "rupaiyya-research"}), timeout=20)
-        body = r.read()
-        if url.endswith(".gz"):
-            text = gzip.decompress(body).decode()
-            out.append([name, "OK", f"lines={text.count(chr(10))} head={text[:140]!r}"])
+        spark.sql(f"CREATE TABLE IF NOT EXISTS workspace.default.rupaiyya_candles_{venue} ({SCHEMA}) USING DELTA")
+        name = f"Rupaiyya candles {venue} v1"
+        settings = {
+            "name": name, "max_concurrent_runs": 1, "queue": {"enabled": False},
+            "tags": {"owner_marker": "rupaiyya-exchange-candles-v1"},
+            "schedule": {"quartz_cron_expression": f"0 {4 + offset}/30 * * * ?", "timezone_id": "UTC", "pause_status": "UNPAUSED"},
+            "git_source": {"git_url": "https://github.com/ahmednabeelshah/Rupaiyya", "git_provider": "gitHub", "git_commit": COMMIT},
+            "tasks": [{"task_key": "collect", "timeout_seconds": 1750, "max_retries": 0,
+                       "notebook_task": {"notebook_path": "databricks/collect_exchange_candles.py", "source": "GIT",
+                                         "base_parameters": {"venue": venue}}}]}
+        found = [j for j in api("GET", "/api/2.2/jobs/list", query={"name": name}).get("jobs", [])]
+        if found:
+            job_id = found[0]["job_id"]
+            api("POST", "/api/2.2/jobs/reset", body={"job_id": job_id, "new_settings": settings})
         else:
-            out.append([name, str(r.status), f"len={len(body)} {body[:230]!r}"])
-    except Exception as ex:
-        out.append([name, "ERR", f"{type(ex).__name__} {str(ex)[:90]}"])
-try:
-    from databricks.sdk import WorkspaceClient
-    w = WorkspaceClient()
-    for r in list(w.jobs.list_runs(job_id=135834287349456, limit=3)):
-        full = w.jobs.get_run(run_id=r.run_id)
-        err = ""
-        for t in full.tasks or []:
-            try:
-                o = w.jobs.get_run_output(run_id=t.run_id)
-                err = (o.error or "") + " | " + (o.logs or "")[-500:]
-            except Exception as ex:
-                err = str(ex)[:150]
-        out.append([f"run_{r.run_id}", f"{full.state.life_cycle_state} {full.state.result_state}", f"{full.run_page_url} {err[:600]}"])
-except Exception as ex:
-    out.append(["runs", "ERR", str(ex)[:200]])
-spark.createDataFrame([(a, b, c) for a, b, c in out], "name STRING, status STRING, detail STRING") \
-    .write.mode("overwrite").saveAsTable("workspace.default.rupaiyya_source_probe")
+            job_id = api("POST", "/api/2.2/jobs/create", body=settings)["job_id"]
+        active = api("GET", "/api/2.2/jobs/runs/list", query={"job_id": job_id, "active_only": "true"}).get("runs", [])
+        run_id = active[0]["run_id"] if active else api("POST", "/api/2.2/jobs/run-now", body={"job_id": job_id})["run_id"]
+        out.append((venue, str(job_id), str(run_id), f"{host}/jobs/{job_id}/runs/{run_id}", "launched"))
+    except Exception as exc:
+        out.append((venue, "", "", "", f"{type(exc).__name__}: {str(exc)[:250]}"))
+spark.createDataFrame(out, "venue STRING, job_id STRING, run_id STRING, url STRING, status STRING") \
+    .write.mode("overwrite").saveAsTable("workspace.default.rupaiyya_exchange_jobs")
