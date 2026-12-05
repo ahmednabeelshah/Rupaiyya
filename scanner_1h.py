@@ -27,7 +27,8 @@ SETUPS = {
 def http(url, data=None, headers=None):
     for attempt in range(4):
         try:
-            with urlopen(Request(url, data, headers or {}), timeout=20) as response:
+            hdrs = {'User-Agent': 'Mozilla/5.0', **(headers or {})}
+            with urlopen(Request(url, data, hdrs), timeout=20) as response:
                 return json.load(response)
         except HTTPError as exc:
             if exc.code not in (429,500,502,503,504) or attempt == 3:
