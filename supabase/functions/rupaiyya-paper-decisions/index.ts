@@ -52,20 +52,23 @@ Deno.serve(async(req)=>{
         if (!active.ok || !recent.ok) return reply(503,{error:"unavailable"});
         const rows = [...await active.json(), ...await recent.json()] as {signal_id:string}[];
         ids = [...new Set(rows.map(row => row.signal_id))];
-        if (!ids.length) return reply(200,{plans:[], decisions:[], positions:[], outcomes:[]});
+        if (!ids.length) return reply(200,{plans:[], decisions:[], positions:[], outcomes:[], events:[]});
       }
       if (!ids.length || ids.length > 250 || (!mine && ids.length > 200) ||
           ids.some(id => !/^composite_shadow_v1_[0-9]+_[A-Z0-9]{1,24}$/.test(id)))
         return reply(400, {error:"invalid_ids"});
       const query = "signal_id=in.("+ids.join(",")+")";
-      const [plans, decisions, positions, outcomes] = await Promise.all([
+      const [plans, decisions, positions, outcomes, events] = await Promise.all([
         request("rupaiyya_paper_plans?select="+(mine?"*":"signal_id,expires_at")+"&"+query),
         request("rupaiyya_paper_decisions?select="+(mine?"signal_id,decision,decided_at":"signal_id,decision")+"&"+uid+"&"+query),
         request("rupaiyya_paper_positions?select=*&"+uid+"&"+query),
         request("rupaiyya_paper_outcomes?select=signal_id,closed_at,close_reason,realized_r,net_return_pct&"+uid+"&"+query),
+        // Recorded lifecycle events (entry, tp1, sl, tp2, close, expired) so the app can keep a trade's history after closure.
+        mine ? request("rupaiyya_paper_events?select=signal_id,event_key,event_at,details&"+uid+"&"+query+"&order=event_at.asc&limit=2000")
+             : Promise.resolve(new Response("[]")),
       ]);
-      if (![plans, decisions, positions, outcomes].every(r=>r.ok)) return reply(503,{error:"unavailable"});
-      return reply(200,{plans:await plans.json(), decisions:await decisions.json(), positions:await positions.json(), outcomes:await outcomes.json()});
+      if (![plans, decisions, positions, outcomes, events].every(r=>r.ok)) return reply(503,{error:"unavailable"});
+      return reply(200,{plans:await plans.json(), decisions:await decisions.json(), positions:await positions.json(), outcomes:await outcomes.json(), events:await events.json()});
     }
     const raw = await req.text();
     if (raw.length > 1024) return reply(413,{error:"request_too_large"});
