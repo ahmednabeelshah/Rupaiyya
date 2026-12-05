@@ -106,8 +106,8 @@ jobs:
           SELECT v.*, m.symbol, m.base FROM (SELECT INLINE(FROM_JSON('{incoming}', 'ARRAY<STRUCT<native_id:STRING,ts_ms:BIGINT,open:DOUBLE,high:DOUBLE,low:DOUBLE,close:DOUBLE,volume:DOUBLE>>'))) AS v
           JOIN ({metadata}) m ON v.native_id=m.native_id
           ) s ON t.venue='binance' AND t.market_type='perpetual' AND t.timeframe='5m' AND t.native_id=s.native_id AND t.ts_ms=s.ts_ms
-          WHEN NOT MATCHED THEN INSERT (venue,market_type,native_id,symbol,base,timeframe,ts_ms,open,high,low,close,volume,source)
-          VALUES ('binance','perpetual',s.native_id,s.symbol,s.base,'5m',s.ts_ms,s.open,s.high,s.low,s.close,s.volume,'binance_public_archive')""")
+          WHEN NOT MATCHED THEN INSERT (venue,market_type,native_id,symbol,base,timeframe,ts_ms,open,high,low,close,volume)
+          VALUES ('binance','perpetual',s.native_id,s.symbol,s.base,'5m',s.ts_ms,s.open,s.high,s.low,s.close,s.volume)""")
           audit = sql(f"""SELECT native_id, COUNT(*)-COUNT(DISTINCT ts_ms) duplicates,
           CAST((MAX(ts_ms)-MIN(ts_ms))/300000 AS BIGINT)+1-COUNT(DISTINCT ts_ms) gaps
           FROM {table} WHERE {predicate} AND ts_ms >= 1609459200000 GROUP BY native_id""")
