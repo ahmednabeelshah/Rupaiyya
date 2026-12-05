@@ -5,16 +5,15 @@ on:
     types: [created]
   push:
     paths:
-      - 'queries/**'
-      - 'notebooks/**'
+      - 'notebooks/run.py'
 
 permissions:
   contents: write
   issues: write
 
 jobs:
-  run-databricks:
-    if: github.event_name == 'push' || startsWith(github.event.comment.body, '/run')
+  run-sql-comment:
+    if: github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/run')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -24,18 +23,13 @@ jobs:
       DATABRICKS_WAREHOUSE_ID: ${{ secrets.DATABRICKS_WAREHOUSE_ID }}
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
       - name: Get OAuth Token & Execute SQL
-        id: run_sql
         run: |
           HOST=$(echo "$DATABRICKS_HOST" | tr -d '[:space:]' | sed 's:/*$::')
           WID=$(echo "$DATABRICKS_WAREHOUSE_ID" | tr -d '[:space:]')
           CID=$(echo "$DATABRICKS_CLIENT_ID" | tr -d '[:space:]')
           CSEC=$(echo "$DATABRICKS_CLIENT_SECRET" | tr -d '[:space:]')
 
-          echo "Requesting OAuth token from $HOST..."
           TOKEN_RES=$(curl -sS --max-time 20 -X POST "$HOST/oidc/v1/token" \
             -u "$CID:$CSEC" \
             -d "grant_type=client_credentials&scope=all-apis")
@@ -46,12 +40,7 @@ jobs:
             exit 0
           fi
 
-          if [ "${{ github.event_name }}" == "issue_comment" ]; then
-            SQL_QUERY=$(echo "${{ github.event.comment.body }}" | sed 's/^\/run[[:space:]]*//')
-          else
-            SQL_QUERY=$(cat queries/latest.sql)
-          fi
-
+          SQL_QUERY=$(echo "${{ github.event.comment.body }}" | sed 's/^\/run[[:space:]]*//')
           PAYLOAD=$(jq -n --arg wid "$WID" --arg stmt "$SQL_QUERY" \
             '{warehouse_id: $wid, statement: $stmt, wait_timeout: "30s"}')
 
@@ -60,12 +49,89 @@ jobs:
             -H "Content-Type: application/json" \
             -d "$PAYLOAD" > result.json
 
-      - name: Post Result Back to GitHub Issue
-        if: github.event_name == 'issue_comment'
+      - name: Post SQL Result to Issue #4
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           RESULT=$(cat result.json)
-          gh issue comment "${{ github.event.issue.number }}" \
-            --body "### Databricks Output\n\`\`\`json\n${RESULT}\n\`\`\`"
-            
+          printf "### Databricks SQL Output\n\`\`\`json\n%s\n\`\`\`\n" "$RESULT" > comment.md
+          gh issue comment "${{ github.event.issue.number }}" --body-file comment.md
+
+  run-python-script:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+      DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
+      DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Upload & Run Python Script on Databricks Serverless
+        run: |
+          HOST=$(echo "$DATABRICKS_HOST" | tr -d '[:space:]' | sed 's:/*$::')
+          CID=$(echo "$DATABRICKS_CLIENT_ID" | tr -d '[:space:]')
+          CSEC=$(echo "$DATABRICKS_CLIENT_SECRET" | tr -d '[:space:]')
+
+          TOKEN_RES=$(curl -sS --max-time 20 -X POST "$HOST/oidc/v1/token" \
+            -u "$CID:$CSEC" \
+            -d "grant_type=client_credentials&scope=all-apis")
+          ACCESS_TOKEN=$(echo "$TOKEN_RES" | jq -r '.access_token // empty')
+
+          # Ensure target folder exists & upload notebooks/run.py
+          curl -sS -X POST "$HOST/api/2.0/workspace/mkdirs" \
+            -H "Authorization: Bearer $ACCESS_TOKEN" \
+            -d '{"path": "/Shared/github-bridge"}'
+
+          CONTENT_B64=$(base64 -w 0 notebooks/run.py)
+          IMPORT_PAYLOAD=$(jq -n --arg content "$CONTENT_B64" \
+            '{path: "/Shared/github-bridge/run.py", format: "SOURCE", language: "PYTHON", content: $content, overwrite: true}')
+
+          curl -sS -X POST "$HOST/api/2.0/workspace/import" \
+            -H "Authorization: Bearer $ACCESS_TOKEN" \
+            -d "$IMPORT_PAYLOAD"
+
+          # Submit one-time Serverless job run
+          RUN_PAYLOAD=$(jq -n '{
+            run_name: "GitHub Bridge Python Run",
+            tasks: [{
+              task_key: "main_task",
+              notebook_task: { notebook_path: "/Shared/github-bridge/run.py" }
+            }]
+          }')
+
+          SUBMIT_RES=$(curl -sS -X POST "$HOST/api/2.1/jobs/runs/submit" \
+            -H "Authorization: Bearer $ACCESS_TOKEN" \
+            -d "$RUN_PAYLOAD")
+          RUN_ID=$(echo "$SUBMIT_RES" | jq -r '.run_id // empty')
+
+          if [ -z "$RUN_ID" ]; then
+            printf "### Databricks Job Submit Error\n\`\`\`json\n%s\n\`\`\`\n" "$SUBMIT_RES" > summary.md
+            gh issue comment 4 --body-file summary.md
+            exit 1
+          fi
+
+          # Poll until Databricks finishes
+          while true; do
+            STATUS_RES=$(curl -sS "$HOST/api/2.1/jobs/runs/get?run_id=$RUN_ID" \
+              -H "Authorization: Bearer $ACCESS_TOKEN")
+            STATE=$(echo "$STATUS_RES" | jq -r '.state.life_cycle_state')
+            RESULT_STATE=$(echo "$STATUS_RES" | jq -r '.state.result_state // "RUNNING"')
+            if [ "$STATE" == "TERMINATED" ] || [ "$STATE" == "INTERNAL_ERROR" ] || [ "$STATE" == "SKIPPED" ]; then
+              break
+            fi
+            sleep 15
+          done
+
+          # Fetch notebook printed output & post to Issue #4
+          OUT_RES=$(curl -sS "$HOST/api/2.1/jobs/runs/get-output?run_id=$RUN_ID" \
+            -H "Authorization: Bearer $ACCESS_TOKEN")
+          NOTEBOOK_OUT=$(echo "$OUT_RES" | jq -r '.notebook_output.result // .error // "Completed with no output"')
+
+          printf "### Databricks Python Job (%s)\n\`\`\`text\n%s\n\`\`\`\n" "$RESULT_STATE" "$NOTEBOOK_OUT" > summary.md
+          gh issue comment 4 --body-file summary.md
+          
