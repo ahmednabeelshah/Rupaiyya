@@ -50,7 +50,7 @@ jobs:
           
           valid_candles(np.empty((0, 5), dtype=np.float64))
           from datetime import date, datetime, timezone
-          from urllib.error import HTTPError
+          from urllib.error import HTTPError, URLError
           from urllib.parse import urlencode
           from urllib.request import Request, urlopen
           from base64 import b64encode
@@ -172,11 +172,14 @@ jobs:
               for attempt in range(8):
                   try:
                       return merge_once(values)
-                  except RuntimeError as exc:
-                      if "DELTA_CONCURRENT" not in str(exc) or attempt == 7:
+                  except (RuntimeError, URLError, TimeoutError, OSError) as exc:
+                      transient = ("DELTA_CONCURRENT" in str(exc) or
+                                   isinstance(exc, HTTPError) and exc.code in (408, 429, 500, 502, 503, 504) or
+                                   isinstance(exc, (URLError, TimeoutError, OSError)) and not isinstance(exc, HTTPError))
+                      if not transient or attempt == 7:
                           raise
                       delay = min(60, 5 * 2 ** attempt)
-                      print(f"Concurrent Delta write; retrying in {delay}s", flush=True)
+                      print(f"Transient merge failure ({type(exc).__name__}); retrying in {delay}s", flush=True)
                       time.sleep(delay)
 
           batch = []
