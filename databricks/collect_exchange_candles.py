@@ -31,6 +31,7 @@ DEPTH_FLOOR = {("mexc", "spot"): "2025-12-01", ("mexc", "perp"): "2025-12-01", (
 FINAL_STATES = ("saved", "no_archive", "no_data_returned", "no_valid_rows", "unavailable_depth")
 lock, next_slot = threading.Lock(), [0.0]
 stop = threading.Event()
+REASONS = Counter()  # per-flush row counts by reason; written into the log's states JSON as rej_<reason>
 
 
 def get(url, raw=False, timeout=25):
@@ -202,9 +203,18 @@ def run(task):
             return task, None, "partial" if current else "no_data_returned", 0
         t = v[:, 0].astype(np.int64)
         o, h, l, c, vol = v[:, 1:6].T
-        good = (np.isfinite(v).all(axis=1) & (l > 0) & (l <= np.minimum(o, c)) & (h >= np.maximum(o, c)) & (vol >= 0)
-                & (t % 300 == 0) & (t >= start) & (t < end) & (t + 300 <= NOW))
-        rejected = int((~good).sum())
+        finite = np.isfinite(v).all(axis=1)
+        ohlc = (l > 0) & (l <= np.minimum(o, c)) & (h >= np.maximum(o, c)) & (vol >= 0)
+        aligned, in_month, closed = (t % 300 == 0), (t >= start) & (t < end), (t + 300 <= NOW)
+        good = finite & ohlc & aligned & in_month & closed
+        # Rows outside the month (page overshoot, inclusive range ends) are expected and belong to a neighbouring month's task:
+        # they are counted as out_of_month, not as rejected. Same acceptance rule as before.
+        rejected = int((in_month & ~good).sum())
+        with lock:
+            REASONS.update({"out_of_month": int((~in_month).sum()), "nonfinite": int((in_month & ~finite).sum()),
+                            "ohlc": int((in_month & finite & ~ohlc).sum()),
+                            "misaligned": int((in_month & finite & ohlc & ~aligned).sum()),
+                            "unclosed": int((in_month & finite & ohlc & aligned & ~closed).sum())})
         t, idx = np.unique(t[good], return_index=True)
         if not t.size:
             return task, None, "partial" if current else "no_valid_rows", rejected
@@ -270,9 +280,12 @@ def flush():
         "t.market_type=s.market_type AND t.native_id=s.native_id AND t.month=s.month"
     ).whenMatchedUpdateAll().whenNotMatchedInsertAll().execute()
     states = Counter(p.state)
+    with lock:
+        reasons = {f"rej_{k}": n for k, n in REASONS.items() if n}
+        REASONS.clear()
     total += rows
     spark.createDataFrame([(VENUE, RUN_ID, len(p), int(states["saved"] + states["partial"]), rows, rejected, len(queue) - position,
-                            time.monotonic() - began, json.dumps(states))],
+                            time.monotonic() - began, json.dumps({**states, **reasons}))],
         "venue STRING, run_id STRING, files INT, saved INT, rows_in_batch LONG, rows_rejected LONG, remaining LONG, seconds DOUBLE, states STRING"
     ).withColumn("logged_at", F.current_timestamp()).select(*spark.table(LOG).columns).write.mode("append").saveAsTable(LOG)
     buffer, progress, size, rejected, flushed_at = [], [], 0, 0, time.monotonic()
