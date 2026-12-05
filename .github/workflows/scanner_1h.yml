@@ -24,6 +24,7 @@ jobs:
       BINANCE_FAPI_BASE: ${{ secrets.BINANCE_FAPI_BASE }}
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
       FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
     steps:
       - uses: actions/checkout@v4

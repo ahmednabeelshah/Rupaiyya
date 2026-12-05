@@ -108,6 +108,25 @@ def main():
             page=json.loads((state.document(page_id).get().to_dict() or {}).get("json") or "{}")
             if page.get("mode")=="PAPER_RESEARCH" and page.get("completed_bar")==feed.get("completed_bar"):
                 candidates.extend(page.get("candidates") or [])
+        paused_syms=set()
+        try:
+            pdoc=state.document("pulse").get().to_dict() or {}
+            paused_syms.update(str(s).upper() for s in (json.loads(pdoc.get("json") or "{}").get("paused_symbols") or []))
+        except Exception:
+            pass
+        sb_u, sb_k = (os.environ.get("SUPABASE_URL") or "").strip().rstrip("/"), (os.environ.get("SUPABASE_SECRET_KEY") or os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+        if sb_u and sb_k:
+            try:
+                from urllib.request import Request, urlopen
+                hdr={"apikey": sb_k, "Accept": "application/json"}
+                if not sb_k.startswith("sb_secret_"): hdr["Authorization"]=f"Bearer {sb_k}"
+                with urlopen(Request(f"{sb_u}/rest/v1/rupaiyya_documents?collection=eq.app_state&document_id=eq.weekly_ai_committee&select=payload", headers=hdr), timeout=8) as resp:
+                    rows=json.loads(resp.read().decode("utf-8"))
+                    if rows: paused_syms.update(str(s).upper() for s in ((rows[0].get("payload") or {}).get("overrides") or {}).get("pause_symbols") or [])
+            except Exception:
+                pass
+        if paused_syms:
+            candidates=[d for d in candidates if (str(d.get("coin","")).upper()+"USDT") not in paused_syms and str(d.get("coin","")).upper() not in paused_syms]
         quotes={q.get("symbol"):q for q in prices.get("prices", [])}
         ref=state.document("composite_paper_notification_checkpoint")
         prior=ref.get().to_dict() or {}

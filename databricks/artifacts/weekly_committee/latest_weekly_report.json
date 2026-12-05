@@ -1,0 +1,48 @@
+{
+  "timestamp_utc": "2026-12-05T18:02:17Z",
+  "input_summary": {
+    "source": "supabase_live",
+    "supabase_status": {
+      "outcomes": "http_401:{\"code\":\"42501\",\"details\":null,\"hint\":\"Grant the required privileges to the current role with: GRANT SELECT ON public.rupaiyya_paper_outcome",
+      "plans": "skipped",
+      "docs": "http_401:{\"code\":\"42501\",\"details\":null,\"hint\":\"Grant the required privileges to the current role with: GRANT SELECT ON public.rupaiyya_documents TO "
+    },
+    "window_days": 7,
+    "paper_outcomes": {
+      "total_closed": 0,
+      "win_rate": 0.0,
+      "net_r": 0.0,
+      "net_pct": 0.0,
+      "by_symbol": {}
+    },
+    "composite_shadow_docs": 0
+  },
+  "overrides": {
+    "updated_utc": "2026-12-05T18:02:17Z",
+    "source": "supabase_live",
+    "pause_symbols": [],
+    "risk_multiplier": 1.0,
+    "drift_notes": ""
+  },
+  "audit": {
+    "status": "ok",
+    "model_alias": "gpt_120b",
+    "endpoint": "databricks-gpt-oss-120b",
+    "answer": "{\n  \"pause_symbols\": [],\n  \"risk_multiplier\": 1.0,\n  \"drift_notes\": \"\"\n}",
+    "fallback_errors": []
+  },
+  "feature_proposal": {
+    "status": "ok",
+    "model_alias": "qwen3",
+    "endpoint": "databricks-qwen3-next-80b-a3b-instruct",
+    "answer": "`filter_rule = lambda x: not (x[\"supabase_status\"][\"outcomes\"].startswith(\"http_401\") and \"42501\" in x[\"supabase_status\"][\"outcomes\"] and \"GRANT SELECT\" in x[\"supabase_status\"][\"outcomes\"])`",
+    "fallback_errors": []
+  },
+  "weekly_digest": {
+    "status": "ok",
+    "model_alias": "gemma",
+    "endpoint": "databricks-gemma-3-12b",
+    "answer": "**Rupaiyya Quant Audit - Digest**\n\n*   **Data Access Issue:** Currently unable to retrieve data from the `supabase_live` source due to permission errors (HTTP 401). Requires granting SELECT privileges on `public.rupaiyya_paper_outcome` and `public.rupaiyya_documents`.\n*   **Paper Outcome Metrics:** No closed papers reported in the last 7 days. Win rate, net return, and percentage return are all zero.\n*   **Shadow Docs:** No composite shadow documents detected.",
+    "fallback_errors": []
+  }
+}

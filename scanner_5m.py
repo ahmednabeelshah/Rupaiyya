@@ -28,13 +28,39 @@ DEFAULT_PARAMS = {
     "ttl_seconds": 900,
 }
 
+def _load_paused_symbols() -> set:
+    paused = set()
+    sb_url = (os.environ.get("SUPABASE_URL") or "").strip().rstrip("/")
+    sb_key = (os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or os.environ.get("SUPABASE_SECRET_KEY") or "").strip()
+    if sb_url and sb_key:
+        try:
+            hdrs = {"apikey": sb_key, "Accept": "application/json"}
+            if not sb_key.startswith("sb_secret_"):
+                hdrs["Authorization"] = f"Bearer {sb_key}"
+            r = requests.get(f"{sb_url}/rest/v1/rupaiyya_documents?collection=eq.app_state&document_id=eq.weekly_ai_committee&select=payload", headers=hdrs, timeout=8)
+            if r.status_code == 200 and r.json():
+                ov = (r.json()[0].get("payload") or {}).get("overrides") or {}
+                paused.update(str(s).upper() for s in (ov.get("pause_symbols") or []))
+        except Exception:
+            pass
+    try:
+        fdoc = db.collection("app_state").document("pulse").get()
+        if fdoc.exists:
+            pjson = json.loads((fdoc.to_dict() or {}).get("json") or "{}")
+            paused.update(str(s).upper() for s in (pjson.get("paused_symbols") or []))
+    except Exception:
+        pass
+    return paused
+
 def load_promoted_params():
+    cfg = DEFAULT_PARAMS.copy()
     doc = db.collection("private_config").document("scalp_5m_params").get()
     if doc.exists:
-        cfg = DEFAULT_PARAMS.copy()
         cfg.update({k: v for k, v in (doc.to_dict() or {}).items() if v is not None})
-        return cfg
-    return DEFAULT_PARAMS
+    paused = _load_paused_symbols()
+    if paused:
+        cfg["symbols"] = [s for s in cfg["symbols"] if str(s).upper() not in paused]
+    return cfg
 
 def send_telegram(text: str):
     if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:

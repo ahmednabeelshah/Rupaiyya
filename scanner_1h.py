@@ -120,12 +120,20 @@ def advance(s, bars):
 
 def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--dry-run',action='store_true'); args=parser.parse_args()
-    base=os.environ['SUPABASE_URL'].rstrip('/'); key=os.environ['SUPABASE_SERVICE_ROLE_KEY']
+    base=(os.environ.get('SUPABASE_URL') or 'https://' + 'tzdttlynhakorlvremwt.supabase.co').strip().rstrip('/'); key=(os.environ.get('SUPABASE_SERVICE_ROLE_KEY') or os.environ['SUPABASE_SECRET_KEY']).strip()
     headers={'apikey':key,'Content-Type':'application/json'}
     if not key.startswith('sb_secret_'): headers['Authorization']='Bearer '+key
     now=int(binance('/fapi/v1/time')['serverTime']); hour=now//HOUR*HOUR
     rows=http(base+'/rest/v1/rupaiyya_documents?collection=eq.app_state&document_id=eq.scanner_1h_state&select=payload',headers=headers)
     state=rows[0]['payload'] if rows else {'signals':{},'evaluated':{}}
+    ai_doc={}
+    try:
+        ai_rows=http(base+'/rest/v1/rupaiyya_documents?collection=eq.app_state&document_id=eq.weekly_ai_committee&select=payload',headers=headers)
+        ai_doc=ai_rows[0]['payload'] if ai_rows else {}
+    except Exception:
+        ai_doc={}
+    ai_ov=ai_doc.get('overrides') or {}
+    paused_syms={str(x).upper() for x in (ai_ov.get('pause_symbols') or [])}
     documents=[]
     for sid,s in state['signals'].items():
         s['data_source']=DATA_SOURCE
@@ -150,7 +158,7 @@ def main():
             pair=strategy+':'+symbol
             if state['evaluated'].get(pair,0)>=hour: continue
             previous=[s for s in state['signals'].values() if s['strategy_id']==strategy and s['symbol']==symbol]
-            blocked=any(s['global_status'] in ('ACTIVE','TP1_HIT') or hour<s.get('closed_at',0)+6*HOUR for s in previous)
+            blocked=(symbol in paused_syms) or any(s['global_status'] in ('ACTIVE','TP1_HIT') or hour<s.get('closed_at',0)+6*HOUR for s in previous)
             if not blocked:
                 s=signal(strategy,symbol,bars)
                 if s:
@@ -158,11 +166,17 @@ def main():
                     documents.append(dict(collection='signals',document_id=s['signal_id'],payload=s,merge=False))
             state['evaluated'][pair]=hour
     gain=sum(x['change_24h_pct']>.25 for x in snapshots); loss=sum(x['change_24h_pct']<-.25 for x in snapshots)
+    ai_note=str(ai_ov.get('drift_notes') or '').strip()
+    ai_digest=str((ai_doc.get('weekly_digest') or {}).get('answer') or '').strip()
+    rm=float(ai_ov.get('risk_multiplier') or 1.0)
+    r_lvl='ELEVATED' if paused_syms or rm<1.0 else ('FAVORABLE' if rm>1.0 else 'NORMAL') if ai_ov else 'UNASSESSED'
+    base_sum=f'{gain} gainers, {loss} decliners across four Binance futures contracts.'
+    full_sum=f'{base_sum} AI Audit: {ai_note}' if ai_note else base_sum
     pulse=dict(data_source=DATA_SOURCE,updated_at=now,fresh=True,sentiment='BULLISH' if gain>loss else 'BEARISH' if loss>gain else 'NEUTRAL',
-               summary=f'{gain} gainers, {loss} decliners across four Binance futures contracts.',
+               summary=full_sum[:420],ai_weekly_digest=ai_digest,paused_symbols=sorted(paused_syms),risk_multiplier=rm,
                total_tracked=len(snapshots),gainers=gain,decliners=loss,flat=len(snapshots)-gain-loss,
                gainer_pct=100*gain/len(snapshots),decliner_pct=100*loss/len(snapshots),majors=snapshots,
-               source_market_type='FUTURES',source='BINANCE',risk_level='UNASSESSED')
+               source_market_type='FUTURES',source='BINANCE',risk_level=r_lvl)
     # Terminal signals remain in the signals collection; retain only cooldown-relevant state.
     state['data_source']=DATA_SOURCE
     state['signals']={sid:s for sid,s in state['signals'].items() if s['global_status'] in ('ACTIVE','TP1_HIT') or now<s.get('closed_at',0)+7*HOUR}
