@@ -26,12 +26,33 @@ def identity(base):
             return base[len(prefix):],float(prefix)
     return ALIASES.get(base,base),1.0
 
+def quote_turnover(name, kind, ticker):
+    value = number(ticker.get("quoteVolume"))
+    if value is not None and value >= 0:
+        return value
+    raw = ticker.get("info") or {}
+    field = {"BINANCE": "quoteVolume", "BYBIT": "turnover24h", "BITGET": "quoteVolume"}.get(name)
+    value = number(raw.get(field)) if field else None
+    if value is not None and value >= 0:
+        return value
+    if kind == "spot":
+        base, vwap = number(ticker.get("baseVolume")), number(ticker.get("vwap"))
+        if base is not None and base >= 0 and vwap is not None and vwap > 0:
+            return number(base * vwap)
+    return None
+
 def venue(task):
     name, kind, cls = task
     try:
         ex=getattr(ccxt,"gate" if cls=="gateio" and hasattr(ccxt,"gate") else cls)({'enableRateLimit':True,'timeout':12000,'options':{'defaultType':'spot' if kind=='spot' else 'swap'}})
         markets=ex.load_markets()
         tickers=ex.fetch_tickers()
+        funding = {}
+        if kind == "futures" and ex.has.get("fetchFundingRates") is True:
+            try:
+                funding = ex.fetch_funding_rates() or {}
+            except Exception as exc:
+                print("FUNDING_UNAVAILABLE", name, type(exc).__name__)
         rows=[]
         for m in markets.values():
             if m.get('active') is not True or m.get('quote')!='USDT': continue
@@ -43,7 +64,15 @@ def venue(task):
             native=str(m.get('id','')).upper(); ts=number(t.get('timestamp'))
             if not last or last<=0 or not re.fullmatch(r'[A-Z0-9_.-]{2,50}',native): continue
             if ts is not None and not (NOW*1000-900000<=ts<=NOW*1000+300000): continue
-            rows.append(dict(id=f'{name}:{kind}:{native}',exchange=name,market_type=kind.upper(),symbol=native,contract_id=native,base=base,quote='USDT',pair=base+'/USDT',coin_name=NAMES[coin],canonical_asset=coin,price_multiplier=mult,asset_class='crypto',active=True,last_price=last,change_24h_pct=number(t.get('percentage')),volume_24h=number(t.get('quoteVolume')),high_24h=number(t.get('high')),low_24h=number(t.get('low')),quote_received_at=NOW*1000,exchange_timestamp=ts))
+            rate = None
+            if kind == "futures":
+                rate = number(funding.get(m["symbol"], {}).get("fundingRate"))
+                if rate is None:
+                    rate = number((t.get("info") or {}).get("fundingRate"))
+            rows.append(dict(id=f'{name}:{kind}:{native}',exchange=name,market_type=kind.upper(),symbol=native,contract_id=native,base=base,quote='USDT',pair=base+'/USDT',coin_name=NAMES[coin],canonical_asset=coin,price_multiplier=mult,asset_class='crypto',active=True,last_price=last,change_24h_pct=number(t.get('percentage')),volume_24h=quote_turnover(name,kind,t),funding_rate=rate,high_24h=number(t.get('high')),low_24h=number(t.get('low')),quote_received_at=NOW*1000,exchange_timestamp=ts))
+        print("MARKET_FIELD_COVERAGE", name, kind, "markets", len(rows),
+              "volume", sum(r["volume_24h"] is not None for r in rows),
+              "funding", sum(r["funding_rate"] is not None for r in rows))
         return name,kind,'OK' if rows else 'UNAVAILABLE',rows
     except Exception as e:
         msg=str(e).lower(); status='GEOBLOCKED' if '451' in msg or 'restricted location' in msg or 'restricted region' in msg else 'UNAVAILABLE'
