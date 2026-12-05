@@ -1,0 +1,116 @@
+name: Repair Binance perpetual candle gaps
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/binance-perpetual-gap-repair.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: binance-perpetual-gap-repair
+jobs:
+  repair:
+    if: github.actor == 'ahmednabeelshah'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+      DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
+      DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+      DATABRICKS_WAREHOUSE_ID: ${{ secrets.DATABRICKS_WAREHOUSE_ID }}
+    steps:
+      - name: Backfill and verify the three Binance contracts
+        run: |
+          python3 - <<'PY'
+          import csv, hashlib, io, json, math, os, time, zipfile
+          from datetime import date, datetime, timezone
+          from urllib.error import HTTPError
+          from urllib.parse import urlencode
+          from urllib.request import Request, urlopen
+          from base64 import b64encode
+          
+          symbols = ("SOLUSDT", "XRPUSDT", "LTCUSDT")
+          days = ("2022-02-26", "2022-02-27", "2022-02-28", "2022-04-01", "2022-04-02")
+          table = "workspace.default.rupaiyya_historical_candles"
+          def fetch(url):
+              with urlopen(url, timeout=30) as response:
+                  return response.read()
+          
+          def archive(symbol, period, stamp):
+              url = f"https://data.binance.vision/data/futures/um/{period}/klines/{symbol}/5m/{symbol}-5m-{stamp}.zip"
+              try:
+                  raw = fetch(url)
+              except HTTPError as error:
+                  if error.code == 404:
+                      return []
+                  raise
+              expected = fetch(url + ".CHECKSUM").decode().split()[0].lower()
+              if hashlib.sha256(raw).hexdigest() != expected:
+                  raise ValueError(f"Checksum mismatch for {symbol} {stamp}")
+              with zipfile.ZipFile(io.BytesIO(raw)) as zipped:
+                  name, = zipped.namelist()
+                  with zipped.open(name) as stream:
+                      return [row for row in csv.reader(io.TextIOWrapper(stream)) if row and row[0].isdigit()]
+          
+          values = []
+          for symbol in symbols:
+              monthly = {}
+              for day in days:
+                  start = int(datetime.combine(date.fromisoformat(day), datetime.min.time(), timezone.utc).timestamp()) * 1000
+                  expected = set(range(start, start + 86400000, 300000))
+                  rows = archive(symbol, "daily", day)
+                  if {int(row[0]) for row in rows} != expected:
+                      month = day[:7]
+                      if month not in monthly:
+                          monthly[month] = archive(symbol, "monthly", month)
+                      rows = [row for row in monthly[month] if int(row[0]) in expected]
+                  if len(rows) != 288 or {int(row[0]) for row in rows} != expected:
+                      raise ValueError(f"Incomplete official archives for {symbol} {day}")
+                  for row in rows:
+                      ts = int(row[0])
+                      o, h, l, c, v = map(float, row[1:6])
+                      if not all(map(math.isfinite, (o,h,l,c,v))) or not (0 < l <= min(o,c) <= max(o,c) <= h and v >= 0):
+                          raise ValueError(f"Invalid candle for {symbol} at {ts}")
+                      values.append(f"('{symbol}', {ts}, {o!r}, {h!r}, {l!r}, {c!r}, {v!r})")
+          
+          host = os.environ["DATABRICKS_HOST"].strip().rstrip("/")
+          client = os.environ["DATABRICKS_CLIENT_ID"].strip()
+          secret = os.environ["DATABRICKS_CLIENT_SECRET"].strip()
+          warehouse = os.environ["DATABRICKS_WAREHOUSE_ID"].strip()
+          auth = b64encode(f"{client}:{secret}".encode()).decode()
+          def request(path, headers, data=None):
+              with urlopen(Request(host + path, data, headers), timeout=55) as response:
+                  return json.load(response)
+          
+          token = request("/oidc/v1/token", {"Authorization": "Basic " + auth},
+                          urlencode({"grant_type": "client_credentials", "scope": "all-apis"}).encode())["access_token"]
+          headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+          def sql(statement):
+              path = "/api/2.0/sql/statements"
+              answer = request(path, headers, json.dumps({"warehouse_id": warehouse, "statement": statement, "wait_timeout": "30s"}).encode())
+              for _ in range(120):
+                  state = answer["status"]["state"]
+                  if state == "SUCCEEDED":
+                      return answer.get("result", {}).get("data_array", [])
+                  if state not in ("PENDING", "RUNNING"):
+                      raise RuntimeError(f"Databricks statement ended in {state}")
+                  time.sleep(5)
+                  answer = request(path + "/" + answer["statement_id"], headers)
+              raise TimeoutError("Databricks statement did not complete")
+          
+          predicate = "venue='binance' AND market_type='perpetual' AND timeframe='5m' AND native_id IN ('SOLUSDT','XRPUSDT','LTCUSDT')"
+          metadata = f"SELECT native_id, MAX(symbol) symbol, MAX(base) base FROM {table} WHERE {predicate} GROUP BY native_id"
+          assert {row[0] for row in sql(metadata)} == set(symbols)
+          incoming = ",\n".join(values)
+          sql(f"""MERGE INTO {table} t USING (
+          SELECT v.*, m.symbol, m.base FROM (VALUES {incoming}) AS v(native_id, ts_ms, open, high, low, close, volume)
+          JOIN ({metadata}) m ON v.native_id=m.native_id
+          ) s ON t.venue='binance' AND t.market_type='perpetual' AND t.timeframe='5m' AND t.native_id=s.native_id AND t.ts_ms=s.ts_ms
+          WHEN NOT MATCHED THEN INSERT (venue,market_type,native_id,symbol,base,timeframe,ts_ms,open,high,low,close,volume,source)
+          VALUES ('binance','perpetual',s.native_id,s.symbol,s.base,'5m',s.ts_ms,s.open,s.high,s.low,s.close,s.volume,'binance_public_archive')""")
+          audit = sql(f"""SELECT native_id, COUNT(*)-COUNT(DISTINCT ts_ms) duplicates,
+          CAST((MAX(ts_ms)-MIN(ts_ms))/300000 AS BIGINT)+1-COUNT(DISTINCT ts_ms) gaps
+          FROM {table} WHERE {predicate} AND ts_ms >= 1609459200000 GROUP BY native_id""")
+          print(audit)
+          if {row[0] for row in audit} != set(symbols) or any(int(row[1]) or int(row[2]) for row in audit):
+              raise RuntimeError("Binance coverage audit failed")
+          PY
