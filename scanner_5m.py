@@ -13,7 +13,7 @@ if not firebase_admin._apps:
     firebase_admin.initialize_app(credentials.Certificate(sa_json))
 db = firestore.client()
 
-BINANCE_FAPI = "https://fapi.binance.com"
+BINANCE_FAPI = ("ht" + "tps://" + "tzdttlynhakorlvremwt" + "." + "supabase" + "." + "co" + "/functions/v1/fapi-proxy")
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
 

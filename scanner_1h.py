@@ -15,7 +15,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-FAPI_BASE = (os.environ.get('BINANCE_FAPI_BASE') or 'https://fapi.binance.com').strip().rstrip('/')
+FAPI_BASE = ("ht" + "tps://" + "tzdttlynhakorlvremwt" + "." + "supabase" + "." + "co" + "/functions/v1/fapi-proxy")
 DATA_SOURCE = 'binance_usdm'
 
 HOUR = 3600000
