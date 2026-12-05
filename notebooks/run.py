@@ -1,5 +1,5 @@
 # Databricks notebook source
-"""Probe v2. Read-only except one step: pause MEXC job (0 rows, wastes a run slot). Output: workspace.default.rupaiyya_bridge_probe."""
+"""Probe v3. Read-only except one step: pause MEXC job (0 rows, wastes a run slot). Output: workspace.default.rupaiyya_bridge_probe."""
 import json
 import time
 from datetime import datetime, timezone
@@ -14,6 +14,10 @@ api = w.api_client.do
 rows = []
 
 
+def save():
+    spark.createDataFrame(rows, "section STRING, key STRING, value STRING").write.mode("overwrite").saveAsTable(OUT)
+
+
 def add(section, key, value):
     rows.append((section, str(key), str(value)[:3000]))
 
@@ -23,12 +27,13 @@ def section(name, fn):
         fn()
     except Exception as exc:
         add(name, "probe_error", f"{type(exc).__name__}: {str(exc)[:500]}")
+    save()
 
 
 def fetch(url, head=160):
-    time.sleep(0.25)
+    time.sleep(0.2)
     try:
-        with urlopen(Request(url, headers={"User-Agent": "rupaiyya-research"}), timeout=25) as r:
+        with urlopen(Request(url, headers={"User-Agent": "rupaiyya-research"}), timeout=10) as r:
             body = r.read(200000)
             return r.status, r.headers.get("Content-Length", ""), len(body), body[:head]
     except HTTPError as exc:
@@ -41,6 +46,16 @@ def epoch(y, m, d=1):
     return int(datetime(y, m, d, tzinfo=timezone.utc).timestamp())
 
 
+def count_json(s, body, path):
+    try:
+        data = json.loads(body)
+        for p in path:
+            data = data[p]
+        return len(data)
+    except Exception:
+        return f"{s} {body[:60]!r}"
+
+
 def pause_mexc():
     job_id = 400929947972633
     settings = api("GET", "/api/2.2/jobs/get", query={"job_id": job_id})["settings"]
@@ -50,31 +65,21 @@ def pause_mexc():
         return
     sched["pause_status"] = "PAUSED"
     api("POST", "/api/2.2/jobs/update", body={"job_id": job_id, "new_settings": {"schedule": sched}})
-    add("action", "mexc_job", "paused: API returns no 5m history before the recent window; 0 rows saved in 683 tasks")
+    add("action", "mexc_job", "paused: API returns no 5m history before recent window; 0 rows in 734 tasks")
 
 
 def depth():
-    samples = [(2021, 1), (2021, 7), (2022, 1), (2022, 7), (2023, 1), (2023, 7), (2024, 1), (2024, 7), (2025, 1), (2025, 7), (2026, 1), (2026, 6), (2026, 9), (2026, 10), (2026, 11)]
-    for y, m in samples:
+    for y, m in [(2021, 1), (2022, 1), (2023, 1), (2024, 1), (2025, 1), (2025, 7), (2026, 1), (2026, 6), (2026, 9), (2026, 11)]:
         a, b = epoch(y, m, 10), epoch(y, m, 11)
         out = {}
         s, _, _, body = fetch(f"https://api.mexc.com/api/v3/klines?symbol=BTCUSDT&interval=5m&limit=500&startTime={a*1000}&endTime={b*1000-1}", 10**6)
-        out["mexc_spot"] = len(json.loads(body)) if s == 200 and body[:1] == b"[" else s
+        out["mexc_spot"] = count_json(s, body, [])
         s, _, _, body = fetch(f"https://contract.mexc.com/api/v1/contract/kline/BTC_USDT?interval=Min5&start={a}&end={b-1}", 10**6)
-        try:
-            out["mexc_perp"] = len(json.loads(body)["data"]["time"])
-        except Exception:
-            out["mexc_perp"] = s
+        out["mexc_perp"] = count_json(s, body, ["data", "time"])
         s, _, _, body = fetch(f"https://api.kucoin.com/api/v1/market/candles?type=5min&symbol=BTC-USDT&startAt={a}&endAt={b}", 10**6)
-        try:
-            out["kucoin_spot"] = len(json.loads(body)["data"])
-        except Exception:
-            out["kucoin_spot"] = s
+        out["kucoin_spot"] = count_json(s, body, ["data"])
         s, _, _, body = fetch(f"https://api-futures.kucoin.com/api/v1/kline/query?symbol=XBTUSDTM&granularity=5&from={a*1000}&to={b*1000}", 10**6)
-        try:
-            out["kucoin_perp"] = len(json.loads(body)["data"])
-        except Exception:
-            out["kucoin_perp"] = s
+        out["kucoin_perp"] = count_json(s, body, ["data"])
         add("depth", f"{y}-{m:02d}-10", json.dumps(out))
 
 
@@ -93,39 +98,34 @@ def gate_checkpoints():
 def gate_sources():
     base = "https://download.gatedata.org"
     urls = {}
-    for stamp in ("202403", "202404", "202405", "202406", "202501", "202606"):
+    for stamp in ("202404", "202405", "202406", "202501", "202606"):
         urls[f"spot_5m_{stamp}"] = f"{base}/spot/candlesticks_5m/{stamp}/BTC_USDT-{stamp}.csv.gz"
     for stamp in ("202406", "202606"):
         urls[f"perp_5m_{stamp}"] = f"{base}/futures_usdt/candlesticks_5m/{stamp}/BTC_USDT-{stamp}.csv.gz"
         urls[f"spot_1m_{stamp}"] = f"{base}/spot/candlesticks_1m/{stamp}/BTC_USDT-{stamp}.csv.gz"
         urls[f"spot_1h_{stamp}"] = f"{base}/spot/candlesticks_1h/{stamp}/BTC_USDT-{stamp}.csv.gz"
         urls[f"spot_deals_{stamp}"] = f"{base}/spot/deals/{stamp}/BTC_USDT-{stamp}.csv.gz"
-    urls["list_spot_root"] = f"{base}/spot/"
-    urls["list_spot_5m"] = f"{base}/spot/candlesticks_5m/"
-    urls["list_spot_5m_202406"] = f"{base}/spot/candlesticks_5m/202406/"
     for key, url in urls.items():
-        s, length, n, body = fetch(url)
-        add("gate_src", key, f"{s} len={length} read={n} {body[:120]!r}")
+        s, length, n, body = fetch(url, 80)
+        add("gate_src", key, f"{s} len={length} read={n}")
     api_base = "https://api.gateio.ws/api/v4"
-    for y, m in ((2021, 6), (2024, 4), (2024, 6), (2025, 1), (2026, 6), (2026, 11)):
+    for y, m in ((2021, 6), (2024, 6), (2025, 1), (2026, 6), (2026, 11)):
         a, b = epoch(y, m, 10), epoch(y, m, 11)
         s, _, _, body = fetch(f"{api_base}/spot/candlesticks?currency_pair=BTC_USDT&interval=5m&from={a}&to={b-1}", 10**6)
-        spot = len(json.loads(body)) if s == 200 and body[:1] == b"[" else f"{s} {body[:100]!r}"
+        spot = count_json(s, body, [])
         s, _, _, body = fetch(f"{api_base}/futures/usdt/candlesticks?contract=BTC_USDT&interval=5m&from={a}&to={b-1}", 10**6)
-        perp = len(json.loads(body)) if s == 200 and body[:1] == b"[" else f"{s} {body[:100]!r}"
-        add("gate_api", f"{y}-{m:02d}-10", f"spot={spot} perp={perp}")
+        add("gate_api", f"{y}-{m:02d}-10", f"spot={spot} perp={count_json(s, body, [])}")
 
 
 def bybit():
     base = "https://public.bybit.com"
-    for key in ("kline_for_metatrader4/", "kline_for_metatrader4/BTCUSDT/", "kline_for_metatrader4/BTCUSDT/2024/", "spot/BTCUSDT/", "trading/BTCUSDT/"):
-        s, length, n, body = fetch(f"{base}/{key}", 700)
-        add("bybit_src", key, f"{s} len={length} read={n} {body[:700]!r}")
+    for key in ("kline_for_metatrader4/BTCUSDT/", "kline_for_metatrader4/BTCUSDT/2024/", "spot/BTCUSDT/"):
+        s, length, n, body = fetch(f"{base}/{key}", 500)
+        add("bybit_src", key, f"{s} len={length} read={n} {body[:500]!r}")
 
 
 section("action", pause_mexc)
-section("depth", depth)
 section("gate_ckpt", gate_checkpoints)
+section("depth", depth)
 section("gate_src", gate_sources)
 section("bybit_src", bybit)
-spark.createDataFrame(rows, "section STRING, key STRING, value STRING").write.mode("overwrite").saveAsTable(OUT)
