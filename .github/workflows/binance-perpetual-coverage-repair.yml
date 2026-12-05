@@ -157,7 +157,7 @@ jobs:
                       read("daily", day, pending)
               return list(found.values())
           
-          def merge(values):
+          def merge_once(values):
               incoming = json.dumps(values, separators=(",", ":"))
               sql(f"""MERGE INTO {table} t USING (
               SELECT v.*, m.symbol, m.base FROM (
@@ -168,6 +168,17 @@ jobs:
               WHEN NOT MATCHED THEN INSERT (venue,market_type,native_id,symbol,base,timeframe,ts_ms,open,high,low,close,volume)
               VALUES ('binance','perpetual',s.native_id,s.symbol,s.base,'5m',s.ts_ms,s.open,s.high,s.low,s.close,s.volume)""")
           
+          def merge(values):
+              for attempt in range(8):
+                  try:
+                      return merge_once(values)
+                  except RuntimeError as exc:
+                      if "DELTA_CONCURRENT" not in str(exc) or attempt == 7:
+                          raise
+                      delay = min(60, 5 * 2 ** attempt)
+                      print(f"Concurrent Delta write; retrying in {delay}s", flush=True)
+                      time.sleep(delay)
+
           batch = []
           processed = 0
           with ThreadPoolExecutor(max_workers=24) as pool:
