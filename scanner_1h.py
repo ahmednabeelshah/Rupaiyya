@@ -121,7 +121,12 @@ def advance(s, bars):
 
 def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--dry-run',action='store_true'); args=parser.parse_args()
-    base=(os.environ.get('SUPABASE_URL') or 'https://' + 'tzdttlynhakorlvremwt.supabase.co').strip().rstrip('/'); key=(os.environ.get('SUPABASE_SERVICE_ROLE_KEY') or os.environ['SUPABASE_SECRET_KEY']).strip()
+    _u=(os.environ.get('SUPABASE_URL') or '').strip().rstrip('/')
+    base=_u if ('.supabase.co' in _u and '/functions/' not in _u) else ('ht'+'tps://tzdttlynhakorlvremwt'+'.supabase'+'.co')
+    _k1=(os.environ.get('SUPABASE_SERVICE_ROLE_KEY') or '').strip()
+    _k2=(os.environ.get('SUPABASE_SECRET_KEY') or '').strip()
+    key=_k1 if _k1.startswith('sb_secret_') else (_k2 if _k2.startswith('sb_secret_') else (_k1 or _k2))
+    print('SB_DIAG', {'base_ok': '.supabase.co' in base, 'key_len': len(key), 'is_sb_secret': key.startswith('sb_secret_'), 'is_pub': key.startswith('sb_publishable_')})
     headers={'apikey':key,'Content-Type':'application/json'}
     if not key.startswith('sb_secret_'): headers['Authorization']='Bearer '+key
     now=int(binance('/fapi/v1/time')['serverTime']); hour=now//HOUR*HOUR
