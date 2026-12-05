@@ -1,101 +1,42 @@
 # Databricks notebook source
-"""Read-only audit v2: why the backfill job fails, what the legacy parquet volume holds,
-Binance archive size, and measured download throughput. Output goes to a Delta table."""
-import json, time, io, zipfile, collections, urllib.request, urllib.parse
-from concurrent.futures import ThreadPoolExecutor
-from xml.etree import ElementTree
-from pyspark.sql import functions as F
+"""Read-only probe: which official sources serve Jan 2021 5m candles from Databricks."""
+import json, gzip, urllib.request
+from datetime import datetime, timezone
 
-out = {}
-JOB = 135834287349456
-
-# 1) Recent backfill runs: timing, state message, task error
-try:
-    from databricks.sdk import WorkspaceClient
-    w = WorkspaceClient()
-    res = []
-    for r in list(w.jobs.list_runs(job_id=JOB, limit=5)):
-        full = w.jobs.get_run(run_id=r.run_id)
-        item = {"run": r.run_id, "start": full.start_time, "end": full.end_time,
-                "life": str(full.state.life_cycle_state), "result": str(full.state.result_state),
-                "msg": (full.state.state_message or "")[:300], "tasks": []}
-        for t in full.tasks or []:
-            ti = {"run": t.run_id, "life": str(t.state.life_cycle_state) if t.state else None,
-                  "msg": ((t.state.state_message or "")[:250]) if t.state else None}
-            try:
-                o = w.jobs.get_run_output(run_id=t.run_id)
-                ti["err"] = (o.error or "")[:300]
-                ti["trace"] = (o.error_trace or "")[-600:]
-                ti["result"] = str(o.notebook_output.result)[:300] if o.notebook_output else None
-            except Exception as e:
-                ti["out_err"] = str(e)[:120]
-            item["tasks"].append(ti)
-        res.append(item)
-    out["runs"] = res
-    out["job_settings"] = json.dumps(w.jobs.get(job_id=JOB).settings.as_dict())[:1500]
-except Exception as e:
-    out["runs_err"] = f"{type(e).__name__}: {str(e)[:200]}"
-
-# 2) Legacy parquet volume: shape and whether venue/market can be verified
-try:
-    base = "/Volumes/workspace/default/crypto_6yr_clean/parquet"
-    items = dbutils.fs.ls(base)
-    out["vol_files"] = len(items)
-    out["vol_gb"] = round(sum(i.size for i in items) / 1e9, 2)
-    out["vol_tf"] = dict(collections.Counter(i.name.rsplit("_", 1)[-1] for i in items))
-    out["vol_other"] = [i.name for i in items if not i.name.endswith(".parquet")][:10]
-    pick = next((i.name for i in items if i.name == "BTCUSDT_5m.parquet"), items[0].name)
-    df = spark.read.parquet(f"{base}/{pick}")
-    cols = df.columns
-    tcol = next((c for c in cols if c.lower() in ("open_time", "timestamp", "ts", "ts_ms", "time", "datetime", "date", "open_ts")), cols[0])
-    mm = df.agg(F.min(tcol).alias("mn"), F.max(tcol).alias("mx"), F.count("*").alias("n")).collect()[0].asDict()
-    out["vol_sample"] = {"file": pick, "dtypes": df.dtypes[:14], "agg": {k: str(v) for k, v in mm.items()},
-                         "row0": {k: str(v) for k, v in df.limit(1).collect()[0].asDict().items()}}
-except Exception as e:
-    out["vol_err"] = f"{type(e).__name__}: {str(e)[:200]}"
-
-# 3) Binance published archive size
-BUCKET = "https://s3-ap-northeast-1.amazonaws.com/data.binance.vision"
-def folders(prefix):
-    params = {"list-type": "2", "prefix": prefix, "delimiter": "/"}
-    found = []
-    while True:
-        root = ElementTree.fromstring(urllib.request.urlopen(BUCKET + "?" + urllib.parse.urlencode(params), timeout=25).read())
-        found += [e.text for e in root.findall("{*}CommonPrefixes/{*}Prefix")]
-        if root.findtext("{*}IsTruncated") != "true":
-            return found
-        params["continuation-token"] = root.findtext("{*}NextContinuationToken")
-try:
-    out["binance_symbols"] = {k: len(folders(p)) for k, p in
-                              {"spot": "data/spot/monthly/klines/", "um": "data/futures/um/monthly/klines/",
-                               "cm": "data/futures/cm/monthly/klines/"}.items()}
-except Exception as e:
-    out["binance_err"] = f"{type(e).__name__}: {str(e)[:160]}"
-
-# 4) Download and parse throughput on 48 real archives
-def grab(args):
-    sym, month = args
-    url = f"https://data.binance.vision/data/spot/monthly/klines/{sym}/5m/{sym}-5m-{month}.zip"
+s = int(datetime(2021, 1, 2, tzinfo=timezone.utc).timestamp())
+e = s + 6000
+P = {
+ "gate_arch_spot": "https://download.gatedata.org/spot/candlesticks_5m/202101/BTC_USDT-202101.csv.gz",
+ "gate_arch_perp": "https://download.gatedata.org/futures_usdt/candlesticks_5m/202101/BTC_USDT-202101.csv.gz",
+ "gate_arch_perp_nov": "https://download.gatedata.org/futures_usdt/candlesticks_5m/202611/BTC_USDT-202611.csv.gz",
+ "gate_delisted": "https://api.gateio.ws/api/v4/futures/usdt/contracts?limit=2",
+ "okx_spot": f"https://www.okx.com/api/v5/market/history-candles?instId=BTC-USDT&bar=5m&after={e*1000}&limit=100",
+ "okx_swap": f"https://www.okx.com/api/v5/market/history-candles?instId=BTC-USDT-SWAP&bar=5m&after={e*1000}&limit=100",
+ "bitget_spot": f"https://api.bitget.com/api/v3/market/history-candles?category=SPOT&symbol=BTCUSDT&interval=5m&startTime={s*1000}&endTime={e*1000}&limit=100",
+ "bitget_perp": f"https://api.bitget.com/api/v3/market/history-candles?category=USDT-FUTURES&symbol=BTCUSDT&interval=5m&startTime={s*1000}&endTime={e*1000}&limit=100",
+ "mexc_spot": f"https://api.mexc.com/api/v3/klines?symbol=BTCUSDT&interval=5m&startTime={s*1000}&endTime={e*1000}&limit=20",
+ "mexc_perp": f"https://contract.mexc.com/api/v1/contract/kline/BTC_USDT?interval=Min5&start={s}&end={e}",
+ "kucoin_spot": f"https://api.kucoin.com/api/v1/market/candles?type=5min&symbol=BTC-USDT&startAt={s}&endAt={e}",
+ "kucoin_perp": f"https://api-futures.kucoin.com/api/v1/kline/query?symbol=XBTUSDTM&granularity=5&from={s*1000}&to={e*1000}",
+ "bybit_public_root": "https://public.bybit.com/",
+ "bybit_kline_dir": "https://public.bybit.com/kline_for_metatrader4/BTCUSDT/2021/",
+ "bybit_trading_dir": "https://public.bybit.com/trading/BTCUSDT/",
+ "bybit_alt_api": f"https://api.bytick.com/v5/market/kline?category=linear&symbol=BTCUSDT&interval=5&start={s*1000}&limit=5",
+ "htx_spot": "https://api.huobi.pro/market/history/kline?symbol=btcusdt&period=5min&size=3",
+ "coinbase": f"https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=300&start={s}&end={e}",
+ "kraken": "https://api.kraken.com/0/public/OHLC?pair=XBTUSD&interval=5",
+ "bitfinex": f"https://api-pub.bitfinex.com/v2/candles/trade:5m:tBTCUSD/hist?start={s*1000}&limit=3&sort=1",
+}
+out = []
+for name, url in P.items():
     try:
-        t = time.time()
-        data = urllib.request.urlopen(url, timeout=30).read()
-        rows = zipfile.ZipFile(io.BytesIO(data)).read(f"{sym}-5m-{month}.csv").count(b"\n")
-        return len(data), rows, time.time() - t
-    except Exception as e:
-        return 0, 0, -1
-jobs = [(s, f"2021-{m:02d}") for s in ("BTCUSDT", "ETHUSDT", "BNBUSDT", "XRPUSDT") for m in range(1, 13)]
-t0 = time.time()
-with ThreadPoolExecutor(max_workers=16) as pool:
-    got = list(pool.map(grab, jobs))
-el = time.time() - t0
-out["throughput"] = {"files": len(jobs), "ok": sum(g[2] >= 0 for g in got), "seconds": round(el, 2),
-                     "mb": round(sum(g[0] for g in got) / 1e6, 2), "rows": sum(g[1] for g in got)}
-
-text = json.dumps(out, default=str)
-OUT = "workspace.default.rupaiyya_bridge_outputs"
-spark.sql(f"CREATE TABLE IF NOT EXISTS {OUT} (run_ts TIMESTAMP, tag STRING, part INT, payload STRING) USING DELTA")
-chunks = [text[i:i + 3000] for i in range(0, len(text), 3000)]
-spark.createDataFrame([(i, c) for i, c in enumerate(chunks)], "part INT, payload STRING") \
-    .selectExpr("current_timestamp() AS run_ts", "'audit_v2' AS tag", "part", "payload") \
-    .write.mode("append").saveAsTable(OUT)
-dbutils.notebook.exit(f"audit_v2 written: {len(chunks)} parts")
+        r = urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "rupaiyya-research"}), timeout=20)
+        body = r.read()
+        if url.endswith(".gz"):
+            text = gzip.decompress(body).decode()
+            out.append(f"{name} OK lines={text.count(chr(10))} head={text[:140]!r}")
+        else:
+            out.append(f"{name} {r.status} len={len(body)} {body[:230]!r}")
+    except Exception as ex:
+        out.append(f"{name} ERR {type(ex).__name__} {str(ex)[:90]}")
+dbutils.notebook.exit("\n".join(out))
