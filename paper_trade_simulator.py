@@ -26,10 +26,12 @@ class PaperStore:
             raise ValueError("Unexpected Supabase project")
         self.headers = {
             "apikey": self.key,
-            "Authorization": "Bearer " + self.key,
             "Content-Type": "application/json",
             "Accept": "application/json",
         }
+        # New-style secret keys are not JWTs; only legacy keys belong in Authorization.
+        if not self.key.startswith("sb_secret_"):
+            self.headers["Authorization"] = "Bearer " + self.key
 
     def request(self, path, params=None, body=None):
         url = self.url + "/rest/v1/" + path
@@ -153,6 +155,21 @@ def advance(store, position, plan, events, quote, now_ms):
     return event
 
 
+def advance_all(store, positions, quotes, now_ms, counts):
+    """One bad position must not stop the others from advancing."""
+    failed = 0
+    for position in positions:
+        try:
+            plan = store.one("rupaiyya_paper_plans", position["signal_id"])
+            events = store.events(position["signal_id"], position["firebase_uid"])
+            event = advance(store, position, plan, events, quote_for(plan, quotes, now_ms), now_ms)
+            counts[event] = counts.get(event, 0) + 1
+        except Exception as exc:
+            failed += 1
+            print("PAPER_SIMULATOR_POSITION_FAILED", type(exc).__name__)
+    return failed
+
+
 def self_test():
     plan = {"side": "LONG", "entry": 100, "sl": 99.4, "tp1": 100.6, "tp2": 101.2}
     assert exit_event(plan, 99.3, False) == "sl"
@@ -187,6 +204,11 @@ def self_test():
     assert advance(store, position, plan, entered, quote, 104_000) == "sl"
     assert store.calls[-1][4] is not None and store.calls[-1][5] is not None
     assert advance(store, {**position, "state": "armed"}, plan, armed, None, 500_000) == "expired"
+    class Broken:
+        def one(self, *args):
+            raise RuntimeError("missing")
+
+    assert advance_all(Broken(), [position, position], {}, 1, {}) == 2
     print("PAPER_SIMULATOR_SELF_TEST_PASS")
 
 
@@ -203,17 +225,15 @@ def main():
         now_ms = time.time_ns() // 1_000_000
         positions = store.pending()
         counts = {}
-        for position in positions:
-            plan = store.one("rupaiyya_paper_plans", position["signal_id"])
-            events = store.events(position["signal_id"], position["firebase_uid"])
-            event = advance(store, position, plan, events, quote_for(plan, quotes, now_ms), now_ms)
-            counts[event] = counts.get(event, 0) + 1
+        failed = advance_all(store, positions, quotes, now_ms, counts)
         print("PAPER_SIMULATOR_PENDING", len(positions))
         for event in ("entry", "tp1", "sl", "tp2", "close", "expired",
                       "open", "waiting_for_quote", "waiting_for_new_quote"):
             print("PAPER_SIMULATOR_" + event.upper(), counts.get(event, 0))
         print("PAPER_SIMULATOR_RESULT", "positions=" + str(len(positions)),
-              "events=" + str(sum(counts.values())))
+              "events=" + str(sum(counts.values())), "failed=" + str(failed))
+        if failed:
+            raise RuntimeError("Paper positions failed to advance: " + str(failed))
     finally:
         firebase_admin.delete_app(app)
 

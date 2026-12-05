@@ -9,6 +9,7 @@ Deno.serve(async(req)=>{
   if(req.method!=="GET" && req.method!=="POST") return reply(405,{error:"method_not_allowed"});
   const h=req.headers.get("Authorization")||"";
   if(!h.startsWith("Bearer ")||h.length>12000) return reply(401,{authenticated:false});
+  let verified = false;
   try{
     const token=h.slice(7);
     const header=decodeProtectedHeader(token);
@@ -29,6 +30,7 @@ Deno.serve(async(req)=>{
       return reply(401,{authenticated:false});
     const provider=(payload.firebase as Record<string,unknown>|undefined)?.sign_in_provider;
     if(typeof provider!=="string"||provider==="anonymous") return reply(403,{error:"signed_in_account_required"});
+    verified = true;
     const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
     const base = Deno.env.get("SUPABASE_URL");
     if (!service || !base) return reply(503, {error:"unavailable"});
@@ -36,14 +38,29 @@ Deno.serve(async(req)=>{
     const request = (path:string, init:RequestInit = {}) =>
       fetch(base+"/rest/v1/"+path, {...init, headers, signal:AbortSignal.timeout(8000)});
     if (req.method === "GET") {
-      const ids = (new URL(req.url).searchParams.get("ids") ?? "").split(",").filter(Boolean);
-      if (!ids.length || ids.length > 200 || ids.some(id => !/^composite_shadow_v1_[0-9]+_[A-Z0-9]{1,24}$/.test(id)))
+      const params = new URL(req.url).searchParams;
+      const uid = new URLSearchParams({firebase_uid:"eq."+payload.sub}).toString();
+      // scope=mine: the caller needs no signal ids, so approved trades stay listed after a signal leaves the deck.
+      // Every active position is returned (the database caps them), plus the 150 latest decisions as history.
+      let ids = (params.get("ids") ?? "").split(",").filter(Boolean);
+      const mine = params.get("scope") === "mine";
+      if (mine) {
+        const [active, recent] = await Promise.all([
+          request("rupaiyya_paper_positions?select=signal_id&state=in.(armed,open)&order=signal_id.desc&limit=100&"+uid),
+          request("rupaiyya_paper_decisions?select=signal_id&order=decided_at.desc,signal_id.desc&limit=150&"+uid),
+        ]);
+        if (!active.ok || !recent.ok) return reply(503,{error:"unavailable"});
+        const rows = [...await active.json(), ...await recent.json()] as {signal_id:string}[];
+        ids = [...new Set(rows.map(row => row.signal_id))];
+        if (!ids.length) return reply(200,{plans:[], decisions:[], positions:[], outcomes:[]});
+      }
+      if (!ids.length || ids.length > 250 || (!mine && ids.length > 200) ||
+          ids.some(id => !/^composite_shadow_v1_[0-9]+_[A-Z0-9]{1,24}$/.test(id)))
         return reply(400, {error:"invalid_ids"});
       const query = "signal_id=in.("+ids.join(",")+")";
-      const uid = new URLSearchParams({firebase_uid:"eq."+payload.sub}).toString();
       const [plans, decisions, positions, outcomes] = await Promise.all([
-        request("rupaiyya_paper_plans?select=signal_id,expires_at&"+query),
-        request("rupaiyya_paper_decisions?select=signal_id,decision&"+uid+"&"+query),
+        request("rupaiyya_paper_plans?select="+(mine?"*":"signal_id,expires_at")+"&"+query),
+        request("rupaiyya_paper_decisions?select="+(mine?"signal_id,decision,decided_at":"signal_id,decision")+"&"+uid+"&"+query),
         request("rupaiyya_paper_positions?select=*&"+uid+"&"+query),
         request("rupaiyya_paper_outcomes?select=signal_id,closed_at,close_reason,realized_r,net_return_pct&"+uid+"&"+query),
       ]);
@@ -64,8 +81,9 @@ Deno.serve(async(req)=>{
       if (result.code==="23505") return reply(409,{error:"decision_already_recorded"});
       if (result.code==="P0002") return reply(404,{error:"plan_unavailable"});
       if (result.code==="22023") return reply(409,{error:"plan_expired"});
+      if (result.code==="54000") return reply(409,{error:"slot_limit_reached"});
       return reply(503,{error:"unavailable"});
     }
     return reply(200,result);
-  } catch { return reply(401,{error:"request_failed"}); }
+  } catch { return verified ? reply(503,{error:"unavailable"}) : reply(401,{error:"request_failed"}); }
 });
