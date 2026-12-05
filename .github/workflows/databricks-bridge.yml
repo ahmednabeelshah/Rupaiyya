@@ -1,1 +1,60 @@
+name: Databricks GitHub Bridge
 
+on:
+  issue_comment:
+    types: [created]
+  push:
+    paths:
+      - 'queries/**'
+      - 'notebooks/**'
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  run-databricks:
+    if: github.event_name == 'push' || startsWith(github.event.comment.body, '/run')
+    runs-on: ubuntu-latest
+    env:
+      DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+      DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
+      DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+      DATABRICKS_WAREHOUSE_ID: ${{ secrets.DATABRICKS_WAREHOUSE_ID }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Databricks CLI
+        uses: databricks/setup-cli@main
+
+      - name: Sync Notebooks to Databricks Workspace
+        if: github.event_name == 'push' && hashFiles('notebooks/**') != ''
+        run: |
+          databricks workspace import-dir ./notebooks /Shared/github-sync --overwrite
+
+      - name: Execute SQL on Databricks
+        if: github.event_name == 'issue_comment' || hashFiles('queries/latest.sql') != ''
+        run: |
+          if [ "${{ github.event_name }}" == "issue_comment" ]; then
+            SQL_QUERY=$(echo "${{ github.event.comment.body }}" | sed 's/^\/run[[:space:]]*//')
+          else
+            SQL_QUERY=$(cat queries/latest.sql)
+          fi
+
+          PAYLOAD=$(jq -n --arg wid "$DATABRICKS_WAREHOUSE_ID" --arg stmt "$SQL_QUERY" \
+            '{warehouse_id: $wid, statement: $stmt, wait_timeout: "30s"}')
+
+          RESPONSE=$(databricks api post /api/2.0/sql/statements --json "$PAYLOAD")
+          echo "$RESPONSE" > result.json
+
+      - name: Post Result Back to GitHub Issue
+        if: github.event_name == 'issue_comment'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RESULT=$(cat result.json)
+          gh issue comment "${{ github.event.issue.number }}" \
+            --body "### Databricks Output\n\`\`\`json\n${RESULT}\n\`\`\`"
+            
