@@ -1,2 +1,5 @@
 [functions.rupaiyya-paper-decisions]
 verify_jwt = false
+
+[functions.rupaiyya-api]
+verify_jwt = false

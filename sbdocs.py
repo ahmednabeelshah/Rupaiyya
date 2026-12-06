@@ -40,6 +40,16 @@ def read_many(collection, ids):
     return found
 
 
+def read_by_field(collection, field, value, limit=500):
+    """Return [(doc_id, payload)] whose top-level payload[field] text equals value (e.g. 'OPEN', 'true')."""
+    if not field.replace("_", "").isalnum():
+        raise ValueError("Invalid field name")
+    request = Request(f"{URL}/rest/v1/rupaiyya_documents?select=document_id,payload&collection=eq.{quote(collection)}"
+                      f"&payload->>{field}=eq.{quote(str(value), safe='')}&limit={int(limit)}", headers=_headers())
+    with urlopen(request, timeout=20) as response:
+        return [(r["document_id"], r["payload"]) for r in json.load(response)]
+
+
 def write_many(documents):
     """documents: iterable of (collection, doc_id, payload, merge). Raises on failure."""
     docs = [{"collection": c, "document_id": i, "payload": p, "merge": m} for c, i, p, m in documents]
