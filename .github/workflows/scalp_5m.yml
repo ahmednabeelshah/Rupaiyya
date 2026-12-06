@@ -68,7 +68,7 @@ jobs:
         run: python common_price_backend.py
       - name: Probe alternate five-minute taker flow
         env:
-          FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
         run: python okx_taker_flow_probe.py
 
       - name: Monthly Keep-Alive Commit

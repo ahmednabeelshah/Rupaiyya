@@ -9,7 +9,6 @@ import requests
 
 BAR_MS = 300_000
 COUNT = 24
-SCORE_EVERY = 6  # score matured shadow decisions every 30 minutes
 MARKETS = (
     "BTC-USDT-SWAP", "ETH-USDT-SWAP", "SOL-USDT-SWAP",
     "XRP-USDT-SWAP", "DOGE-USDT-SWAP", "ADA-USDT-SWAP",
@@ -80,65 +79,85 @@ def score(side, first, prices):
             "entry_bar_ms": first, "exit_bar_ms": last}
 
 
-def record_shadow(db, latest, markets, observed_ms):
-    from google.api_core.exceptions import AlreadyExists
-    from google.cloud.firestore_v1 import FieldFilter
+SB_URL = "https://tzdttlynhakorlvremwt.supabase.co"
+TABLE = "/rest/v1/rupaiyya_documents"
 
-    decisions = db.collection("okx_5m_shadow_decisions")
-    outcomes = db.collection("okx_5m_shadow_outcomes")
+
+def sb_headers(extra=None):
+    key = os.environ.get("SUPABASE_SECRET_KEY", "").strip()
+    headers = {"apikey": key, "Content-Type": "application/json", **(extra or {})}
+    if not key.startswith("sb_secret_"):
+        headers["Authorization"] = "Bearer " + key
+    return headers
+
+
+def sb_put(session, collection, doc_id, payload, replace=False):
+    """Upsert one document. replace=False keeps an existing row (create semantics)."""
+    prefer = "resolution=" + ("merge-duplicates" if replace else "ignore-duplicates") + ",return=minimal"
+    response = session.post(SB_URL + TABLE + "?on_conflict=collection,document_id", timeout=15,
+                            headers=sb_headers({"Prefer": prefer}),
+                            data=json.dumps({"collection": collection, "document_id": doc_id, "payload": payload},
+                                            allow_nan=False))
+    response.raise_for_status()
+
+
+def sb_range(session, collection, id_from, id_to):
+    """All documents of a collection whose id sorts within [id_from, id_to]."""
+    rows, offset = {}, 0
+    while True:
+        response = session.get(SB_URL + TABLE, timeout=20, headers=sb_headers(), params=[
+            ("select", "document_id,payload"), ("collection", "eq." + collection),
+            ("document_id", "gte." + id_from), ("document_id", "lte." + id_to),
+            ("order", "document_id"), ("limit", "1000"), ("offset", str(offset))])
+        response.raise_for_status()
+        page = response.json()
+        rows.update({r["document_id"]: r["payload"] for r in page})
+        if len(page) < 1000:
+            return rows
+        offset += 1000
+
+
+def record_shadow(session, latest, markets, observed_ms):
     for symbol, row in markets.items():
         if row["status"] != "SHADOW_INPUT_READY":
             continue
-        ref = decisions.document(f"{VERSION}_{latest}_{symbol}")
-        try:
-            ref.create({"version": VERSION, "bar_open_ms": latest,
-                        "observed_at_ms": observed_ms, "symbol": symbol,
-                        "features": row, **decision(row, observed_ms)})
-        except AlreadyExists:
-            pass
+        sb_put(session, "okx_5m_shadow_decisions", f"{VERSION}_{latest}_{symbol}",
+               {"version": VERSION, "bar_open_ms": latest, "observed_at_ms": observed_ms,
+                "symbol": symbol, "features": row, **decision(row, observed_ms)})
 
     cutoff = observed_ms // BAR_MS * BAR_MS
-    # Scoring is the read-heavy part (queries + get_all): run it every SCORE_EVERY bars
-    # to stay inside the Firestore free-tier quota. Outcomes are scored late, never lost.
-    if (cutoff // BAR_MS) % SCORE_EVERY:
-        return 0
-    pending = {}
-    # Revisit the buckets that matured since the last scoring run; recover the full window daily.
-    recovery = cutoff % (24 * 60 * 60 * 1000) < SCORE_EVERY * BAR_MS
-    oldest = cutoff - (96 if recovery else HOLD_BARS + SCORE_EVERY + 2) * BAR_MS
-    recent = decisions.where(filter=FieldFilter("entry_bar_ms", ">=", oldest)).where(
-        filter=FieldFilter("entry_bar_ms", "<=", cutoff - HOLD_BARS * BAR_MS))
-    for doc in recent.stream(timeout=20):
-        row = doc.to_dict()
-        if row["version"] == VERSION and row["side"] in ("LONG", "SHORT") and row["entry_bar_ms"] + HOLD_BARS * BAR_MS <= cutoff:
-            pending[doc.id] = row
-    done = {doc.id for doc in db.get_all((outcomes.document(k) for k in pending), timeout=20) if doc.exists} if pending else set()
+    # Revisit three newly mature buckets; recover the full window every six hours.
+    recovery = cutoff % (6 * 60 * 60 * 1000) < 3 * BAR_MS
+    oldest = cutoff - (96 if recovery else HOLD_BARS + 3) * BAR_MS
+    # Decision ids embed bar_open_ms (13 digits), so an id range bounds the window.
+    id_from, id_to = f"{VERSION}_{oldest - 4 * BAR_MS}", f"{VERSION}_{cutoff}~"
+    decided = sb_range(session, "okx_5m_shadow_decisions", id_from, id_to)
+    pending = {k: r for k, r in decided.items()
+               if r.get("version") == VERSION and r.get("side") in ("LONG", "SHORT")
+               and oldest <= r["entry_bar_ms"] <= cutoff - HOLD_BARS * BAR_MS}
+    done = set(sb_range(session, "okx_5m_shadow_outcomes", id_from, id_to)) if pending else set()
     results = 0
-    with requests.Session() as session:
-        for symbol in markets:
-            needed = [(key, row) for key, row in pending.items() if key not in done and row["symbol"] == symbol]
-            if not needed:
+    for symbol in markets:
+        needed = [(key, row) for key, row in pending.items() if key not in done and row["symbol"] == symbol]
+        if not needed:
+            continue
+        try:
+            response = session.get(CANDLE_URL, params={"instId": symbol, "bar": "5m", "limit": 100}, timeout=6)
+            response.raise_for_status()
+            body = response.json()
+            if body.get("code") != "0":
+                print("SHADOW_CANDLE_ERROR", symbol, body.get("code"))
                 continue
-            try:
-                response = session.get(CANDLE_URL, params={"instId": symbol, "bar": "5m", "limit": 100}, timeout=6)
-                response.raise_for_status()
-                body = response.json()
-                if body.get("code") != "0":
-                    print("SHADOW_CANDLE_ERROR", symbol, body.get("code"))
-                    continue
-                prices = candles(body["data"])
-            except (requests.RequestException, ValueError, TypeError, KeyError) as exc:
-                print("SHADOW_CANDLE_ERROR", symbol, type(exc).__name__)
-                continue
-            for key, row in needed:
-                outcome = score(row["side"], row["entry_bar_ms"], prices)
-                if outcome is not None:
-                    try:
-                        outcomes.document(key).create({**outcome, "version": VERSION, "symbol": symbol,
-                                                        "side": row["side"], "mode": "SHADOW_ONLY"})
-                        results += 1
-                    except AlreadyExists:
-                        pass
+            prices = candles(body["data"])
+        except (requests.RequestException, ValueError, TypeError, KeyError) as exc:
+            print("SHADOW_CANDLE_ERROR", symbol, type(exc).__name__)
+            continue
+        for key, row in needed:
+            outcome = score(row["side"], row["entry_bar_ms"], prices)
+            if outcome is not None:
+                sb_put(session, "okx_5m_shadow_outcomes", key,
+                       {**outcome, "version": VERSION, "symbol": symbol, "side": row["side"], "mode": "SHADOW_ONLY"})
+                results += 1
     return results
 
 
@@ -158,23 +177,15 @@ def main():
                                   else {"status": "PROVIDER_ERROR", "code": data.get("code")})
             except (requests.RequestException, ValueError, TypeError, KeyError) as exc:
                 result[symbol] = {"status": "ERROR", "type": type(exc).__name__}
-    evidence = {"bar_open_ms": latest, "markets": result, "mode": "SHADOW_ONLY"}
-    if os.environ.get("FIREBASE_SA_JSON"):
-        import firebase_admin
-        from firebase_admin import credentials, firestore
-        from google.api_core.exceptions import GoogleAPICallError, RetryError
-
-        app = firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["FIREBASE_SA_JSON"])))
-        try:
-            db = firestore.client(app=app)
-            db.collection("okx_5m_shadow_features").document(str(latest)).set(evidence)
-            evidence["shadow_outcomes_written"] = record_shadow(db, latest, result, time.time_ns() // 1_000_000)
-        except (GoogleAPICallError, RetryError) as exc:
-            # Shadow-only telemetry must never fail the scanner job (e.g. Firestore 429 quota).
-            evidence["firestore_error"] = type(exc).__name__
-            print("SHADOW_FIRESTORE_ERROR", type(exc).__name__, str(exc)[:200])
-        finally:
-            firebase_admin.delete_app(app)
+        evidence = {"bar_open_ms": latest, "markets": result, "mode": "SHADOW_ONLY"}
+        if os.environ.get("SUPABASE_SECRET_KEY"):
+            try:
+                sb_put(session, "okx_5m_shadow_features", str(latest), evidence, replace=True)
+                evidence["shadow_outcomes_written"] = record_shadow(session, latest, result, time.time_ns() // 1_000_000)
+            except requests.RequestException as exc:
+                # Shadow-only telemetry must never fail the scanner job.
+                evidence["storage_error"] = type(exc).__name__
+                print("SHADOW_STORAGE_ERROR", type(exc).__name__, str(exc)[:200])
     print("TAKER_FLOW_PROBE", json.dumps(evidence, allow_nan=False))
 
 
