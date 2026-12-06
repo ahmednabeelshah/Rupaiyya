@@ -230,6 +230,7 @@ def manage_open_signals(tickers: dict):
 
 # 3. Scan 5m Candles for New Setups
 def scan_5m_signals(params: dict):
+        print("5m entries paused; open-signal manager still active."); return
     bucket = int(time.time() // 300)
     for sym in params["symbols"]:
         sig_id = f"{sym}_{bucket}"
