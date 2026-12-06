@@ -1,0 +1,215 @@
+"""Offline tests for the Supabase-primary / Firestore-mirror behaviour of scanner_5m (no network, no Firebase).
+
+Run:  python -m unittest tests.test_scanner_5m_store -v
+"""
+import datetime
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import scanner_5m  # noqa: E402  (importable without firebase_admin by design)
+from signal_store import SignalStore, dec, enc  # noqa: E402
+
+UTC = datetime.timezone.utc
+
+
+class FakeSb:
+    """In-memory stand-in for sbdocs with the same function names."""
+    def __init__(self):
+        self.docs = {}          # (collection, id) -> payload
+        self.fail_writes = False
+        self.log = []
+
+    def read(self, c, i):
+        return dict(self.docs.get((c, i), {}))
+
+    def read_by_field(self, c, field, value, limit=500):
+        return [(i, dict(p)) for (cc, i), p in self.docs.items()
+                if cc == c and str(p.get(field)).lower() == str(value).lower()]
+
+    def write(self, c, i, payload, merge=True):
+        if self.fail_writes:
+            raise RuntimeError("supabase down")
+        self.log.append(("sb", c, i))
+        self.docs[(c, i)] = {**self.docs.get((c, i), {}), **payload} if merge else dict(payload)
+
+    def firestore_best_effort(self, label, action):
+        try:
+            action()
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+
+class FakeFs:
+    """Minimal Firestore client: collection().document().set()/get(), plus collection_group trades."""
+    def __init__(self):
+        self.docs = {}
+        self.fail = False
+        self.trades = []       # dicts with signal_id/status; closing flips status
+        self.sets = []
+
+    def collection(self, name):
+        fs = self
+
+        class Doc:
+            def __init__(self, i): self.i = i
+            def set(self, data, merge=False):
+                if fs.fail:
+                    raise RuntimeError("firestore quota")
+                fs.sets.append((name, self.i))
+                fs.docs[(name, self.i)] = {**fs.docs.get((name, self.i), {}), **data}
+            def get(self):
+                class S: exists = (name, self.i) in fs.docs; to_dict = lambda s: fs.docs.get((name, self.i))
+                return S()
+
+        class Col:
+            def document(self, i): return Doc(i)
+        return Col()
+
+    def collection_group(self, name):
+        fs = self
+
+        class Q:
+            def __init__(self): self.f = {}
+            def where(self, k, op, v): self.f[k] = v; return self
+            def stream(self):
+                if fs.fail:
+                    raise RuntimeError("firestore quota")
+                out = []
+                for t in fs.trades:
+                    if all(t.get(k) == v for k, v in self.f.items()):
+                        class R:
+                            reference = type("Ref", (), {"set": lambda s, d, merge=False, t=t: t.update(d),
+                                                         "parent": type("P", (), {"parent": None})()})()
+                        out.append(R())
+                return iter(out)
+        return Q()
+
+
+class FsMod:
+    ArrayRemove = staticmethod(lambda x: ("remove", x))
+    Increment = staticmethod(lambda n: ("inc", n))
+
+
+def open_signal(sig_id="BTCUSDT_5000000", **over):
+    d = {"signal_id": sig_id, "symbol": "BTCUSDT", "side": "LONG", "entry": 100.0, "sl": 99.4, "active_sl": 99.4,
+         "tp1": 100.6, "tp2": 101.2, "tp1_hit": False, "global_status": "OPEN", "ttl_seconds": 900,
+         "created_at": datetime.datetime.now(UTC)}
+    d.update(over)
+    return d
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.sb, self.fs = FakeSb(), FakeFs()
+        self.store = SignalStore(self.fs, sb=self.sb, fs_mod=FsMod)
+        scanner_5m.store = self.store
+
+    def seed(self, doc):
+        self.sb.docs[("signals", doc["signal_id"])] = enc(doc)
+
+
+class TestCodec(unittest.TestCase):
+    def test_timestamp_roundtrip(self):
+        t = datetime.datetime(2026, 12, 6, 13, 0, tzinfo=UTC)
+        self.assertEqual(dec(enc({"a": {"b": t}})), {"a": {"b": t}})
+
+
+class TestWrites(Base):
+    def test_supabase_is_written_before_firestore(self):
+        self.store.write_signal("BTCUSDT_5000001", {"signal_id": "BTCUSDT_5000001", "global_status": "OPEN"})
+        self.assertIn(("signals", "BTCUSDT_5000001"), self.fs.docs)
+        self.assertEqual(self.sb.docs[("signals", "BTCUSDT_5000001")]["fs_pending"], False)
+
+    def test_supabase_failure_raises_and_firestore_untouched(self):
+        self.sb.fail_writes = True
+        with self.assertRaises(RuntimeError):
+            self.store.write_signal("BTCUSDT_5000001", {"global_status": "OPEN"})
+        self.assertEqual(self.fs.docs, {})
+
+    def test_firestore_failure_is_not_fatal_and_marks_pending(self):
+        self.fs.fail = True
+        self.store.write_signal("BTCUSDT_5000001", {"signal_id": "BTCUSDT_5000001", "global_status": "OPEN"})
+        self.assertTrue(self.sb.docs[("signals", "BTCUSDT_5000001")]["fs_pending"])
+        self.assertTrue(self.store.fs_down)
+
+    def test_no_mirror_configured_means_supabase_only(self):
+        s = SignalStore(None, sb=self.sb)
+        s.write_signal("BTCUSDT_5000001", {"global_status": "OPEN"})
+        self.assertNotIn("fs_pending", self.sb.docs[("signals", "BTCUSDT_5000001")])
+        self.assertTrue(s.close_user_trades("BTCUSDT_5000001", "SL_HIT", 1, -1, None))
+
+    def test_heal_repairs_mirror_and_clears_flag(self):
+        self.fs.fail = True
+        self.store.write_signal("BTCUSDT_5000001", {"signal_id": "BTCUSDT_5000001", "global_status": "SL_HIT", "shadow_final": True})
+        self.fs.fail = False
+        self.store.fs_down = False                          # next tick = fresh store
+        self.assertEqual(self.store.heal(), 1)
+        self.assertEqual(self.fs.docs[("signals", "BTCUSDT_5000001")]["global_status"], "SL_HIT")
+        self.assertNotIn("fs_pending", self.fs.docs[("signals", "BTCUSDT_5000001")])
+        self.assertFalse(self.sb.docs[("signals", "BTCUSDT_5000001")]["fs_pending"])
+
+
+class TestOpenSignals(Base):
+    def test_only_own_open_signals_are_managed(self):
+        self.seed(open_signal("BTCUSDT_5000000"))
+        self.seed(open_signal("S27_NY_OPEN_SWEEP_APTUSDT_1796137200"))        # hourly-strategy id: not ours
+        self.seed(open_signal("ETHUSDT_5000001", global_status="SL_HIT"))      # closed
+        self.assertEqual([i for i, _ in self.store.open_signals()], ["BTCUSDT_5000000"])
+
+
+class TestLifecycle(Base):
+    def test_stop_loss_closes_in_supabase_then_mirrors_and_closes_user_trades(self):
+        self.seed(open_signal())
+        self.fs.trades.append({"signal_id": "BTCUSDT_5000000", "status": "ACTIVE"})
+        scanner_5m.manage_open_signals({"BTCUSDT": 99.0})
+        sb = self.sb.docs[("signals", "BTCUSDT_5000000")]
+        self.assertEqual(sb["global_status"], "SL_HIT")
+        self.assertTrue(sb["shadow_final"])
+        self.assertEqual(self.fs.docs[("signals", "BTCUSDT_5000000")]["global_status"], "SL_HIT")
+        self.assertEqual(self.fs.trades[0]["status"], "CLOSED")
+        self.assertFalse(sb["fs_pending"])
+
+    def test_tp2_and_realized_r(self):
+        self.seed(open_signal())
+        scanner_5m.manage_open_signals({"BTCUSDT": 101.5})
+        sb = self.sb.docs[("signals", "BTCUSDT_5000000")]
+        self.assertEqual(sb["global_status"], "TP2_HIT")
+        self.assertAlmostEqual(sb["actual_outcome_r"], 2.0, places=2)
+
+    def test_tp1_moves_stop_to_entry_without_closing(self):
+        self.seed(open_signal())
+        scanner_5m.manage_open_signals({"BTCUSDT": 100.7})
+        sb = self.sb.docs[("signals", "BTCUSDT_5000000")]
+        self.assertEqual(sb["global_status"], "OPEN")
+        self.assertTrue(sb["tp1_hit"])
+        self.assertEqual(sb["active_sl"], 100.0)
+
+    def test_firestore_outage_still_closes_in_supabase_and_heals_next_tick(self):
+        self.seed(open_signal())
+        self.fs.trades.append({"signal_id": "BTCUSDT_5000000", "status": "ACTIVE"})
+        self.fs.fail = True
+        scanner_5m.manage_open_signals({"BTCUSDT": 99.0})
+        self.assertEqual(self.sb.docs[("signals", "BTCUSDT_5000000")]["global_status"], "SL_HIT")
+        self.assertTrue(self.sb.docs[("signals", "BTCUSDT_5000000")]["fs_pending"])
+        self.assertEqual(self.fs.trades[0]["status"], "ACTIVE")
+        # Firestore recovers; a new tick (new store) repairs both the signal doc and the users' trades.
+        self.fs.fail = False
+        scanner_5m.store = self.store = SignalStore(self.fs, sb=self.sb, fs_mod=FsMod)
+        scanner_5m.manage_open_signals({})
+        self.assertEqual(self.fs.docs[("signals", "BTCUSDT_5000000")]["global_status"], "SL_HIT")
+        self.assertEqual(self.fs.trades[0]["status"], "CLOSED")
+        self.assertFalse(self.sb.docs[("signals", "BTCUSDT_5000000")]["fs_pending"])
+
+    def test_supabase_outage_aborts_the_tick(self):
+        self.seed(open_signal())
+        self.sb.fail_writes = True
+        with self.assertRaises(RuntimeError):
+            scanner_5m.manage_open_signals({"BTCUSDT": 99.0})
+        self.assertEqual(self.fs.docs, {})
+
+
+if __name__ == "__main__":
+    unittest.main()

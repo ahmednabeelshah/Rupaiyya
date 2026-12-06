@@ -4,14 +4,30 @@ import time
 import math
 from datetime import datetime, timezone
 import requests
-import firebase_admin
-from firebase_admin import credentials, firestore, messaging
+import sbdocs
+from signal_store import SignalStore
 
-# 1. Initialize Firebase Admin SDK
-sa_json = json.loads(os.environ["FIREBASE_SA_JSON"])
-if not firebase_admin._apps:
-    firebase_admin.initialize_app(credentials.Certificate(sa_json))
-db = firestore.client()
+# Supabase is the authoritative store (signal_store.SignalStore). Firestore is a best-effort mirror kept only
+# until the updated Android build ships. firebase_admin is still needed for FCM pushes, so it is imported lazily
+# (this module stays importable, and testable, without it).
+store = None  # set by main()
+
+
+def init_firebase():
+    """Initialise firebase_admin from FIREBASE_SA_JSON and return a Firestore client, or None if unavailable."""
+    raw = os.environ.get("FIREBASE_SA_JSON")
+    if not raw:
+        print("FIRESTORE_MIRROR_DISABLED no FIREBASE_SA_JSON", flush=True)
+        return None
+    try:
+        import firebase_admin
+        from firebase_admin import credentials, firestore
+        if not firebase_admin._apps:
+            firebase_admin.initialize_app(credentials.Certificate(json.loads(raw)))
+        return firestore.client()
+    except Exception as exc:  # noqa: BLE001 - mirror is secondary
+        print("FIRESTORE_MIRROR_DISABLED", type(exc).__name__, flush=True)
+        return None
 
 BINANCE_FAPI = ("ht" + "tps://" + "tzdttlynhakorlvremwt" + "." + "supabase" + "." + "co" + "/functions/v1/fapi-proxy")
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
@@ -44,19 +60,15 @@ def _load_paused_symbols() -> set:
         except Exception:
             pass
     try:
-        fdoc = db.collection("app_state").document("pulse").get()
-        if fdoc.exists:
-            pjson = json.loads((fdoc.to_dict() or {}).get("json") or "{}")
-            paused.update(str(s).upper() for s in (pjson.get("paused_symbols") or []))
+        pjson = json.loads(sbdocs.read("app_state", "pulse").get("json") or "{}")
+        paused.update(str(s).upper() for s in (pjson.get("paused_symbols") or []))
     except Exception:
         pass
     return paused
 
 def load_promoted_params():
     cfg = DEFAULT_PARAMS.copy()
-    doc = db.collection("private_config").document("scalp_5m_params").get()
-    if doc.exists:
-        cfg.update({k: v for k, v in (doc.to_dict() or {}).items() if v is not None})
+    cfg.update({k: v for k, v in store.read_params().items() if v is not None})
     paused = _load_paused_symbols()
     if paused:
         cfg["symbols"] = [s for s in cfg["symbols"] if str(s).upper() not in paused]
@@ -124,6 +136,7 @@ def push_fcm_signal(sig_id: str, sym: str, side: str, entry: float, sl: float, t
         except Exception:pass
         data=_signal_push_data(sig_id,d,price,at)
         if data:
+            from firebase_admin import messaging
             messaging.send(messaging.Message(data=data,topic="signals",android=messaging.AndroidConfig(priority="high")))
     except Exception as e:print("FCM warn",type(e).__name__)
 
@@ -131,23 +144,26 @@ def push_open_price_updates(prices):
     # Only actual original live signals and exact Binance market quotes.
     # This is unreachable while the Binance scanner is blocked.
     at=int(time.time()*1000)
-    for snap in db.collection("signals").where("global_status","==","OPEN").stream():
-        d=snap.to_dict() or {}
+    for sig_id,d in store.open_signals():
         if str(d.get("exchange") or "BINANCE").upper()!="BINANCE":continue
         px=prices.get(str(d.get("symbol","")).upper())
         if px is None:continue
-        data=_signal_push_data(snap.id,d,px,at,True)
+        data=_signal_push_data(sig_id,d,px,at,True)
         if not data or "expires_at_ms" not in data:continue
-        try:messaging.send(messaging.Message(data=data,topic="signals",android=messaging.AndroidConfig(priority="normal")))
+        try:
+            from firebase_admin import messaging
+            messaging.send(messaging.Message(data=data,topic="signals",android=messaging.AndroidConfig(priority="normal")))
         except Exception as e:print("FCM update warn",type(e).__name__)
 
 def manage_open_signals(tickers: dict):
     now = datetime.now(timezone.utc)
     now_ms = int(now.timestamp() * 1000)
-    open_docs = list(db.collection("signals").where("global_status", "==", "OPEN").stream())
+    repaired = store.heal()   # re-mirror anything whose Firestore copy failed on an earlier tick
+    if repaired:
+        print("FIRESTORE_MIRROR_REPAIRED", repaired, flush=True)
+    open_docs = store.open_signals()   # Supabase = source of truth
 
-    for doc in open_docs:
-        d = doc.to_dict() or {}
+    for sig_id, d in open_docs:
         sym = d.get("symbol", "")
         side = str(d.get("side", "LONG")).upper()
         entry = float(d.get("entry") or d.get("entry_price") or 0)
@@ -191,7 +207,7 @@ def manage_open_signals(tickers: dict):
                 outcome = "TP1_HIT" if tp1_hit else "EXPIRED"
 
         if update_fields and not outcome:
-            doc.reference.set(update_fields, merge=True)
+            store.write_signal(sig_id, update_fields, merge=True)
             continue
 
         if not outcome:
@@ -202,38 +218,26 @@ def manage_open_signals(tickers: dict):
         move = (exit_px - entry) if side == "LONG" else (entry - exit_px)
         realized_r = round(move / risk, 3) if risk > 0 else 0.0
 
-        doc.reference.set({
+        # Supabase first (raises on failure, so the tick fails loudly); the Firestore mirror never raises.
+        store.write_signal(sig_id, {
             "global_status": outcome,
             "shadow_status": outcome,
             "shadow_final": True,
             "exit_price": exit_px,
             "actual_outcome_r": realized_r,
             "shadow_outcome_r": realized_r,
-            "closed_at": firestore.SERVER_TIMESTAMP,
+            "closed_at": now,
         }, merge=True)
-
-        for ut in db.collection_group("user_trades").where("signal_id", "==", doc.id).where("status", "==", "ACTIVE").stream():
-            ut.reference.set({
-                "status": "CLOSED",
-                "close_reason": outcome,
-                "exit_price": exit_px,
-                "realized_r": realized_r,
-                "closed_at": firestore.SERVER_TIMESTAMP,
-            }, merge=True)
-            user_doc = ut.reference.parent.parent
-            if user_doc:
-                user_doc.set({
-                    "active_signal_ids": firestore.ArrayRemove([doc.id]),
-                    "active_trade_count": firestore.Increment(-1),
-                    "updated_at": firestore.SERVER_TIMESTAMP,
-                }, merge=True)
+        # Per-user trades still live only in Firestore (Phase 4 moves them); a failure here is retried by heal().
+        if not store.close_user_trades(sig_id, outcome, exit_px, realized_r, now):
+            store.mark_pending(sig_id)
 
 # 3. Scan 5m Candles for New Setups
 def scan_5m_signals(params: dict):
     bucket = int(time.time() // 300)
     for sym in params["symbols"]:
         sig_id = f"{sym}_{bucket}"
-        if db.collection("signals").document(sig_id).get().exists:
+        if store.exists(sig_id):
             continue
 
         r = requests.get(f"{BINANCE_FAPI}/fapi/v1/klines", params={"symbol": sym, "interval": "5m", "limit": 25}, timeout=8)
@@ -270,7 +274,7 @@ def scan_5m_signals(params: dict):
         tp1 = round(last_close * (1 + tp1_pct if side == "LONG" else 1 - tp1_pct), 6)
         tp2 = round(last_close * (1 + tp2_pct if side == "LONG" else 1 - tp2_pct), 6)
 
-        db.collection("signals").document(sig_id).set({
+        store.write_signal(sig_id, {
             "signal_id": sig_id,
             "symbol": sym,
             "base": sym.replace("USDT", ""),
@@ -291,33 +295,36 @@ def scan_5m_signals(params: dict):
             "vol_z": round(vol_z, 2),
             "global_status": "OPEN",
             "ttl_seconds": params["ttl_seconds"],
-            "created_at": firestore.SERVER_TIMESTAMP,
+            "created_at": datetime.now(timezone.utc),
         }, merge=True)
 
         push_fcm_signal(sig_id, sym, side, last_close, sl, tp1, tp2, int(params["ttl_seconds"]))
         send_telegram(f"⚡ <b>{side} {sym}</b> (5m)\nEntry: <code>{last_close}</code>\nSL: <code>{sl}</code> | TP1: <code>{tp1}</code> | TP2: <code>{tp2}</code>\nTBR: {tbr:.2f} | VolZ: {vol_z:.1f}")
 
 def main():
-    health=db.collection("app_state").document("scanner_health")
+    global store
+    store=SignalStore(init_firebase())
+    health=lambda **fields: store.write_app_state("scanner_health",fields,merge=True)
     now=int(time.time())
     try:
         r=requests.get(f"{BINANCE_FAPI}/fapi/v1/ticker/24hr",timeout=10)
         tickers=r.json() if r.status_code==200 else []
         if not isinstance(tickers,list) or not tickers:
             status="GEOBLOCKED" if r.status_code==451 else "UNAVAILABLE"
-            health.set(dict(status=status,http_status=r.status_code,last_attempt_at=now,source="BINANCE"),merge=True)
+            health(status=status,http_status=r.status_code,last_attempt_at=now,source="BINANCE")
             print("Scanner paused; original market data unavailable",r.status_code)
             return
         prices={t["symbol"]:float(t["lastPrice"]) for t in tickers if "symbol" in t and "lastPrice" in t}
         if not prices:
-            health.set(dict(status="UNAVAILABLE",last_attempt_at=now,source="BINANCE"),merge=True)
+            health(status="UNAVAILABLE",last_attempt_at=now,source="BINANCE")
             return
         manage_open_signals(prices)
         push_open_price_updates(prices)
         scan_5m_signals(load_promoted_params())
-        health.set(dict(status="SCANNER_RAN",last_attempt_at=now,last_success_at=int(time.time()),source="BINANCE",ticker_count=len(prices)),merge=True)
+        health(status="SCANNER_RAN",last_attempt_at=now,last_success_at=int(time.time()),source="BINANCE",ticker_count=len(prices))
     except Exception as e:
-        health.set(dict(status="ERROR",last_attempt_at=now,error_type=type(e).__name__,source="BINANCE"),merge=True)
+        try: health(status="ERROR",last_attempt_at=now,error_type=type(e).__name__,source="BINANCE")
+        except Exception as hx: print("HEALTH_WRITE_FAILED",type(hx).__name__,flush=True)
         raise
 
 if __name__=="__main__": main()

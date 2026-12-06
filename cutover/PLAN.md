@@ -1,7 +1,12 @@
 # Rupaiyya: retire Modal, make Supabase the single source of truth
 
-Status: **PLAN + DRAFTS ONLY.** Nothing in `cutover/` is applied, deployed or wired into a workflow.
-No production workflow, secret, migration, function or app build has been changed.
+Status: **P0 + P1 code is on the branch, not yet applied or deployed.**
+- Promoted: `supabase/migrations/20261206140000_rupaiyya_api_schema.sql`, `supabase/functions/rupaiyya-api/` (+ `config.toml`),
+  and the manual workflow `.github/workflows/deploy-rupaiyya-api.yml`. Nothing is live until that workflow is run.
+- P1: `scanner_5m.py` now writes Supabase first (`signal_store.py`, tests in `tests/`). The other scanners were already Supabase-first.
+- **`scanner_5m.py` is not run by any workflow today** (the 5m job only runs `common_price_backend.py` and the OKX probe;
+  signal generation is `PAUSED_PENDING_VALIDATION`), which is why Supabase `signals` ends at 2026-12-01.
+- Exact route list for Phase 2: `cutover/MODAL_ROUTES.md`.
 
 ## 0. What the audit found (read this first)
 

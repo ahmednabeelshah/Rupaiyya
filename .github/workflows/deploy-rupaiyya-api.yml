@@ -1,0 +1,31 @@
+name: Deploy Rupaiyya API (Supabase, Modal pass-through)
+# Manual only. Applies pending migrations (including 20261206140000_rupaiyya_api_schema.sql) and deploys the
+# rupaiyya-api Edge Function. With no NATIVE_ROUTES secret set, the function forwards every /v1 request to Modal.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-api-deploy
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Require project deployment credentials
+        run: |
+          test -n "$SUPABASE_ACCESS_TOKEN" || (echo 'Missing GitHub secret SUPABASE_ACCESS_TOKEN' && exit 1)
+          test -n "$SUPABASE_DB_PASSWORD" || (echo 'Missing GitHub secret SUPABASE_DB_PASSWORD' && exit 1)
+      - name: Link, apply migrations, deploy rupaiyya-api
+        run: |
+          supabase link --project-ref tzdttlynhakorlvremwt
+          supabase db push --remote --yes
+          supabase functions deploy rupaiyya-api --no-verify-jwt --yes

@@ -1,13 +1,14 @@
-// DRAFT - NOT DEPLOYED. Move to supabase/functions/rupaiyya-api/index.ts (and add `verify_jwt = false`
-// for it in supabase/config.toml: callers present Firebase ID tokens, which this function verifies itself).
+// Deployed by .github/workflows/deploy-rupaiyya-api.yml (manual). verify_jwt is off in supabase/config.toml:
+// callers present Firebase ID tokens, which this function verifies itself (same as rupaiyya-paper-decisions).
 //
 // One Edge Function that serves the Android client's whole /v1 surface:
 //   API_BASE = https://tzdttlynhakorlvremwt.supabase.co/functions/v1/rupaiyya-api
 //   request  = API_BASE + "/v1/signals/live"   (the client's paths are unchanged)
 //
 // Zero-downtime mechanism: routes listed in NATIVE_ROUTES are answered from Supabase; every other /v1/*
-// request is proxied unchanged to MODAL_BASE. Deploy with NATIVE_ROUTES empty = pure pass-through, then
-// enable routes one at a time (and roll back by editing the secret). Unset MODAL_BASE once all are native.
+// request is proxied unchanged to MODAL_BASE (defaults to the Modal URL already shipped in the app). With
+// NATIVE_ROUTES empty (the default) this is a pure pass-through; enable routes one at a time and roll back by
+// editing the secret. Remove the Modal default (and secret) in the final retirement step.
 import { decodeProtectedHeader, importX509, jwtVerify } from "npm:jose@5.9.6";
 
 const project = "rupaiyya-7f2bf";
@@ -45,6 +46,7 @@ async function verify(authHeader: string): Promise<string | null> {
   return payload.sub;
 }
 
+const MODAL_DEFAULT = "https://nabeelshah900-ns--rupaiyya-api-fastapi-app.us-east.modal.run";
 const native = new Set((Deno.env.get("NATIVE_ROUTES") ?? "").split(",").map(s => s.trim()).filter(Boolean));
 const rpc = async (name: string, args: Record<string, unknown>) => {
   const base = Deno.env.get("SUPABASE_URL"), key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -58,7 +60,7 @@ const rpc = async (name: string, args: Record<string, unknown>) => {
 };
 
 async function proxyToModal(req: Request, path: string, search: string): Promise<Response> {
-  const modal = Deno.env.get("MODAL_BASE")?.replace(/\/$/, "");
+  const modal = (Deno.env.get("MODAL_BASE") ?? MODAL_DEFAULT).replace(/\/$/, "");
   if (!modal) return err(501, "NOT_MIGRATED", "This endpoint is not available yet.");
   const headers = new Headers();
   for (const h of ["authorization", "content-type", "accept"]) { const v = req.headers.get(h); if (v) headers.set(h, v); }

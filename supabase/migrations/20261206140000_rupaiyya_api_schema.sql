@@ -1,5 +1,5 @@
--- DRAFT - NOT APPLIED. Review, then move to supabase/migrations/<timestamp>_rupaiyya_api_schema.sql.
--- Purpose: give the Supabase-hosted /v1 API (cutover/functions/rupaiyya-api) the tables and the
+-- Applied by .github/workflows/deploy-rupaiyya-api.yml (manual) via `supabase db push`.
+-- Purpose: give the Supabase-hosted /v1 API (supabase/functions/rupaiyya-api) the tables and the
 -- RPC it needs to replace Modal. Additive only: nothing here alters or drops an existing object.
 -- Every table is service_role-only (RLS on, no policies); the Edge Function verifies the Firebase
 -- ID token and passes the verified uid, exactly like rupaiyya-paper-decisions does today.
@@ -88,7 +88,8 @@ returns jsonb language sql stable set search_path = public, pg_temp as $$
            public.rupaiyya_fs_ms(d.payload->'closed_at') closed_ms
     from public.rupaiyya_documents d
     where d.collection = 'signals'
-      and (d.payload->>'global_status' = 'OPEN'
+      -- scanner_1h.py stores live signals as ACTIVE (Firestore gets OPEN); the client treats both as open.
+      and (d.payload->>'global_status' in ('OPEN','ACTIVE')
            or public.rupaiyya_fs_ms(d.payload->'closed_at') > (select n from now_ms) - 86400000)
   )
   select jsonb_build_object(
@@ -99,9 +100,9 @@ returns jsonb language sql stable set search_path = public, pg_temp as $$
         'side', s.p->>'side',
         'market_type', 'FUTURES',
         'entry_price', s.p->'entry', 'stop_loss', s.p->'sl', 'tp1_price', s.p->'tp1', 'tp2_price', s.p->'tp2',
-        'global_status', s.p->>'global_status',
+        'global_status', case when s.p->>'global_status' = 'ACTIVE' then 'OPEN' else s.p->>'global_status' end,
         'user_status', upper(t.status),
-        'eligible', (s.p->>'global_status' = 'OPEN'
+        'eligible', (s.p->>'global_status' in ('OPEN','ACTIVE')
                      and (s.expires_ms is null or s.expires_ms > (select n from now_ms))
                      and (s.p->>'entry')::numeric > 0 and (s.p->>'sl')::numeric > 0 and (s.p->>'tp1')::numeric > 0
                      and t.signal_id is null),
