@@ -16,10 +16,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install firebase-admin==6.6.0 'ccxt>=4.4,<5'
+      - run: pip install 'ccxt>=4.4,<5'
       - name: Validate scanner
         run: python composite_paper_scanner.py --self-test
       - name: Record closed-bar paper evidence
         env:
-          FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
         run: python composite_paper_scanner.py

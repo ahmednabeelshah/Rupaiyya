@@ -190,23 +190,28 @@ def main():
                       dict(collection='app_state',document_id='scanner_1h_state',payload=state,merge=False)])
     print(json.dumps({'dry_run':args.dry_run,'closed_hour':hour,'signal_writes':len(documents)-2,'mood_contracts':len(snapshots)}))
     if args.dry_run: return
-    # Mirror first; an interruption safely replays deterministic IDs next run.
-    import firebase_admin
-    from firebase_admin import credentials,firestore
-    firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ['FIREBASE_SA_JSON'])))
-    db=firestore.client(); batch=db.batch()
-    for doc in documents[:-1]:
-        payload=dict(doc['payload'])
-        if doc['collection']=='signals':
-            if payload['global_status']=='ACTIVE': payload['global_status']='OPEN'
-            for field in ('created_at','expires_at','closed_at','updated_at'):
-                if isinstance(payload.get(field),(int,float)):
-                    from datetime import datetime,timezone
-                    payload[field]=datetime.fromtimestamp(payload[field]/1000,timezone.utc)
-        batch.set(db.collection(doc['collection']).document(doc['document_id']),payload,merge=doc['merge'])
-    batch.commit()
+    # Supabase is authoritative and written first; deterministic IDs make a replay safe.
     count=http(base+'/rest/v1/rpc/rupaiyya_write_documents',json.dumps({'documents':documents},allow_nan=False).encode(),headers)
     if count!=len(documents): raise RuntimeError('Supabase write count mismatch')
     print('SUPABASE_WRITE_OK',count)
+    # Firestore copy (legacy app listeners) is best-effort: quota errors must not fail the run.
+    def to_firestore():
+        import firebase_admin
+        from firebase_admin import credentials,firestore
+        firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ['FIREBASE_SA_JSON'])))
+        db=firestore.client(); batch=db.batch()
+        for doc in documents[:-1]:
+            payload=dict(doc['payload'])
+            if doc['collection']=='signals':
+                if payload['global_status']=='ACTIVE': payload['global_status']='OPEN'
+                for field in ('created_at','expires_at','closed_at','updated_at'):
+                    if isinstance(payload.get(field),(int,float)):
+                        from datetime import datetime,timezone
+                        payload[field]=datetime.fromtimestamp(payload[field]/1000,timezone.utc)
+            batch.set(db.collection(doc['collection']).document(doc['document_id']),payload,merge=doc['merge'])
+        batch.commit()
+    if os.environ.get('FIREBASE_SA_JSON'):
+        try: to_firestore()
+        except Exception as exc: print('FIRESTORE_SECONDARY_FAILED',type(exc).__name__,str(exc)[:120])
 
 if __name__=='__main__': main()

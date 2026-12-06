@@ -3,8 +3,7 @@ import json, math, os, re, time, statistics
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 import ccxt
-import firebase_admin
-from firebase_admin import credentials, firestore
+import sbdocs
 
 # Curated research universe. Unrecognized assets are withheld pending identity verification.
 NAMES = dict(x.split('=', 1) for x in ('BTC=Bitcoin|ETH=Ethereum|BNB=BNB|SOL=Solana|XRP=XRP|DOGE=Dogecoin|ADA=Cardano|AVAX=Avalanche|LINK=Chainlink|DOT=Polkadot|LTC=Litecoin|BCH=Bitcoin Cash|TRX=TRON|NEAR=NEAR Protocol|ATOM=Cosmos|APT=Aptos|ARB=Arbitrum|OP=Optimism|SUI=Sui|FIL=Filecoin|INJ=Injective|WIF=dogwifhat|RENDER=Render|AAVE=Aave|BONK=Bonk|PEPE=Pepe|SHIB=Shiba Inu|APE=ApeCoin|CRV=Curve DAO|DYDX=dYdX|ENA=Ethena|EOS=EOS|ETC=Ethereum Classic|ETHFI=ether.fi|FET=Artificial Superintelligence Alliance|FTM=Fantom|GALA=Gala|HBAR=Hedera|JUP=Jupiter|LDO=Lido DAO|MKR=Maker|ONDO=Ondo|ORDI=ORDI|SAND=The Sandbox|SEI=Sei|STX=Stacks|TAO=Bittensor|TIA=Celestia|TON=Toncoin|UNI=Uniswap|WLD=Worldcoin|XLM=Stellar|POL=Polygon|S=Sonic|PENDLE=Pendle|SKY=Sky|BGB=Bitget Token|KCS=KuCoin Token|OKB=OKB|XMR=Monero|ZEC=Zcash|ICP=Internet Computer|ALGO=Algorand|VET=VeChain|RUNE=THORChain|LRC=Loopring|XTZ=Tezos|PYTH=Pyth Network|JTO=Jito|W=Kormhole|IMX=Immutable|GRT=The Graph|COMP=Compound|SNX=Synthetix|ENS=Ethereum Name Service|AR=Arweave|MANTA=Manta Network|STRK=Starknet|ZK=ZKsync|USDC=USD Coin|USDT=Tether|DAI=Dai').split('|'))
@@ -78,27 +77,39 @@ def venue(task):
         msg=str(e).lower(); status='GEOBLOCKED' if '451' in msg or 'restricted location' in msg or 'restricted region' in msg else 'UNAVAILABLE'
         print(name,kind,status,type(e).__name__); return name,kind,status,[]
 
-from supabase_market_mirror import mirror_market_document
+_fs=[None]
+
+def firestore_set(doc,data,merge=True):
+    """Best-effort secondary copy; Supabase stays authoritative."""
+    if not os.environ.get('FIREBASE_SA_JSON'): return
+    def go():
+        if _fs[0] is None:
+            import firebase_admin
+            from firebase_admin import credentials, firestore
+            firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ['FIREBASE_SA_JSON'])))
+            _fs[0]=firestore.client()
+        _fs[0].collection('app_state').document(doc).set(data,merge=merge)
+    if _fs[0] is False: return
+    if not sbdocs.firestore_best_effort(doc,go): _fs[0]=False
+
+def put(doc,data,merge=True):
+    sbdocs.write('app_state',doc,data,merge); firestore_set(doc,data,merge)
 
 def main():
-    firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ['FIREBASE_SA_JSON'])))
-    db=firestore.client(); state=db.collection('app_state')
     tasks=[(name,kind,ids[i]) for name,ids in VENUES.items() for i,kind in enumerate(('spot','futures'))]
     with ThreadPoolExecutor(max_workers=7) as pool: results=list(pool.map(venue,tasks))
     status=defaultdict(dict); rows=[]
     for name,kind,health,items in results: status[name][kind]=health; rows.extend(items); print(name,kind,health,len(items))
     def stale(doc, **extra):
-        ref=state.document(doc); old=ref.get().to_dict() or {}
+        old=sbdocs.read('app_state',doc)
         try: payload=json.loads(old.get('json','{}'))
         except (ValueError,TypeError): payload={}
         if payload:
             payload.update(fresh=False,last_attempt_at=NOW*1000,**extra)
-            data=dict(json=json.dumps(payload))
-            ref.set(data,merge=True)
-            mirror_market_document(doc,data)
+            put(doc,dict(json=json.dumps(payload)))
     if not rows:
         stale('catalogue',exchange_status=dict(status)); stale('pulse'); stale('composite')
-        state.document('market_health').set(dict(status='UNAVAILABLE',updated_at=NOW,exchange_status=dict(status))); raise RuntimeError('No verified markets; old catalogue preserved')
+        put('market_health',dict(status='UNAVAILABLE',updated_at=NOW,exchange_status=dict(status)),False); raise RuntimeError('No verified markets; old catalogue preserved')
     # Median per asset and market type. Avoid mixing spot with futures or bundled units.
     groups=defaultdict(dict)
     for r in rows:
@@ -117,12 +128,11 @@ def main():
     cat=dict(updated_at=NOW*1000,count=len(rows),exchange_status=dict(status),markets=ordered[:1500],complete=False,fresh=True)
     while len(json.dumps(cat).encode())>850000: cat['markets']=cat['markets'][:-50]
     catalogue_data=dict(json=json.dumps(cat),updated_at=NOW)
-    state.document('catalogue').set(catalogue_data,merge=True)
-    mirror_market_document('catalogue',catalogue_data)
+    put('catalogue',catalogue_data)
     if composites:
-        state.document('composite').set(dict(json=json.dumps(dict(updated_at=NOW*1000,prices=composites,mode='PAPER_REFERENCE')),updated_at=NOW),merge=True)
+        put('composite',dict(json=json.dumps(dict(updated_at=NOW*1000,prices=composites,mode='PAPER_REFERENCE')),updated_at=NOW))
         # Snapshots for research; not OHLCV, not live signals. Only one document per 5-minute bucket.
-        db.collection('paper_market_snapshots').document(str(NOW//300)).set(dict(timestamp=NOW,prices=composites,mode='PAPER_REFERENCE'))
+        sbdocs.write('paper_market_snapshots',str(NOW//300),dict(timestamp=NOW,prices=composites,mode='PAPER_REFERENCE'),False)
     else: stale('composite')
     spot=[x for x in composites if x['market_type']=='SPOT' and x['change_24h_pct'] is not None]
     if spot:
@@ -132,10 +142,9 @@ def main():
         risk=statistics.median(abs(x['change_24h_pct']) for x in spot)
         pulse=dict(updated_at=NOW*1000,fresh=True,sentiment=mood,summary=f'{up} of {total} verified coins are up in the last 24 hours.',total_tracked=total,gainers=up,decliners=down,flat=flat,gainer_pct=round(up*100/total,1),decliner_pct=round(down*100/total,1),majors=majors,risk_level='HIGH' if risk>=6 else 'MEDIUM' if risk>=3 else 'LOW',risk_method='median absolute 24h move',source_market_type='SPOT')
         pulse_data=dict(json=json.dumps(pulse),updated_at=NOW)
-        state.document('pulse').set(pulse_data,merge=True)
-        mirror_market_document('pulse',pulse_data)
+        put('pulse',pulse_data)
     else: stale('pulse')
-    state.document('market_health').set(dict(updated_at=NOW,exchange_status=dict(status),verified_rows=len(rows),composites=len(composites),pulse_fresh=bool(spot)))
+    put('market_health',dict(updated_at=NOW,exchange_status=dict(status),verified_rows=len(rows),composites=len(composites),pulse_fresh=bool(spot)),False)
     print('rows',len(rows),'composites',len(composites),'pulse',len(spot))
 
 if __name__=='__main__': main()

@@ -63,31 +63,37 @@ def common_prices(catalogue, now_ms):
 
 
 def main():
-    import firebase_admin
-    from firebase_admin import credentials, firestore
+    import sbdocs
 
-    app = firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["FIREBASE_SA_JSON"])))
-    try:
-        db = firestore.client(app=app)
-        state = db.collection("app_state")
-        doc = state.document("catalogue").get(timeout=20).to_dict() or {}
-        now_ms = time.time_ns() // 1_000_000
-        prices = common_prices(json.loads(doc.get("json") or "{}"), now_ms)
-        status = "COMMON_PRICE_READY" if prices else "COMMON_PRICE_UNAVAILABLE"
-        payload = {"mode": "REFERENCE_ONLY", "updated_at": now_ms, "prices": prices}
-        batch = db.batch()
-        batch.set(state.document("scanner_common_prices"), {
-            "json": json.dumps(payload, allow_nan=False), "updated_at": now_ms // 1000,
-        })
-        batch.set(state.document("scanner_health"), {
-            "status": status, "source": "MULTI_VENUE_MEDIAN", "last_attempt_at": now_ms // 1000,
-            "quote_count": len(prices), "signal_generation": "PAUSED_PENDING_VALIDATION",
-            **({"last_success_at": now_ms // 1000} if prices else {}),
-        })
-        batch.commit()
-        print("FINAL", json.dumps({"status": status, "quote_count": len(prices), "signal_writes": 0}))
-    finally:
-        firebase_admin.delete_app(app)
+    doc = sbdocs.read("app_state", "catalogue")
+    now_ms = time.time_ns() // 1_000_000
+    prices = common_prices(json.loads(doc.get("json") or "{}"), now_ms)
+    status = "COMMON_PRICE_READY" if prices else "COMMON_PRICE_UNAVAILABLE"
+    payload = {"mode": "REFERENCE_ONLY", "updated_at": now_ms, "prices": prices}
+    price_doc = {"json": json.dumps(payload, allow_nan=False), "updated_at": now_ms // 1000}
+    health_doc = {
+        "status": status, "source": "MULTI_VENUE_MEDIAN", "last_attempt_at": now_ms // 1000,
+        "quote_count": len(prices), "signal_generation": "PAUSED_PENDING_VALIDATION",
+        **({"last_success_at": now_ms // 1000} if prices else {}),
+    }
+    sbdocs.write_many([("app_state", "scanner_common_prices", price_doc, False),
+                       ("app_state", "scanner_health", health_doc, False)])
+
+    def to_firestore():
+        import firebase_admin
+        from firebase_admin import credentials, firestore
+
+        app = firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["FIREBASE_SA_JSON"])))
+        try:
+            state = firestore.client(app=app).collection("app_state")
+            state.document("scanner_common_prices").set(price_doc)
+            state.document("scanner_health").set(health_doc)
+        finally:
+            firebase_admin.delete_app(app)
+
+    if os.environ.get("FIREBASE_SA_JSON"):
+        sbdocs.firestore_best_effort("common_prices", to_firestore)
+    print("FINAL", json.dumps({"status": status, "quote_count": len(prices), "signal_writes": 0}))
 
 
 if __name__ == "__main__":
