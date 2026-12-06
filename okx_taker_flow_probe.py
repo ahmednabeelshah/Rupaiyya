@@ -9,6 +9,7 @@ import requests
 
 BAR_MS = 300_000
 COUNT = 24
+SCORE_EVERY = 6  # score matured shadow decisions every 30 minutes
 MARKETS = (
     "BTC-USDT-SWAP", "ETH-USDT-SWAP", "SOL-USDT-SWAP",
     "XRP-USDT-SWAP", "DOGE-USDT-SWAP", "ADA-USDT-SWAP",
@@ -97,10 +98,14 @@ def record_shadow(db, latest, markets, observed_ms):
             pass
 
     cutoff = observed_ms // BAR_MS * BAR_MS
+    # Scoring is the read-heavy part (queries + get_all): run it every SCORE_EVERY bars
+    # to stay inside the Firestore free-tier quota. Outcomes are scored late, never lost.
+    if (cutoff // BAR_MS) % SCORE_EVERY:
+        return 0
     pending = {}
-    # Revisit three newly mature buckets; recover the full window every six hours.
-    recovery = cutoff % (6 * 60 * 60 * 1000) < 3 * BAR_MS
-    oldest = cutoff - (96 if recovery else HOLD_BARS + 3) * BAR_MS
+    # Revisit the buckets that matured since the last scoring run; recover the full window daily.
+    recovery = cutoff % (24 * 60 * 60 * 1000) < SCORE_EVERY * BAR_MS
+    oldest = cutoff - (96 if recovery else HOLD_BARS + SCORE_EVERY + 2) * BAR_MS
     recent = decisions.where(filter=FieldFilter("entry_bar_ms", ">=", oldest)).where(
         filter=FieldFilter("entry_bar_ms", "<=", cutoff - HOLD_BARS * BAR_MS))
     for doc in recent.stream(timeout=20):

@@ -24,10 +24,13 @@ jobs:
     steps:
       - id: guard
         shell: bash
+        env:
+          # Set repository variable FIRESTORE_PAUSED=true to pause all Firestore jobs.
+          PAUSED: ${{ vars.FIRESTORE_PAUSED }}
         run: |
-          if [ "$(date -u +%s)" -lt "$(date -u -d '2026-12-04 08:10:00 UTC' +%s)" ]; then
+          if [ "$PAUSED" = "true" ]; then
             echo 'allowed=false' >> "$GITHUB_OUTPUT"
-            echo 'PAUSED_FIRESTORE_QUOTA: resume after 13:40 IST; no scanner calls made.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'PAUSED: FIRESTORE_PAUSED=true; no scanner calls made.' >> "$GITHUB_STEP_SUMMARY"
           else
             echo 'allowed=true' >> "$GITHUB_OUTPUT"
           fi
