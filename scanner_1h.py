@@ -22,6 +22,7 @@ HOUR = 3600000
 SETUPS = {
     'S01_VOL_OBV_IMP_1H': dict(L=12, tp2_r=4.5, hold=24, symbols=('BTCUSDT','ETHUSDT','SOLUSDT','1000BONKUSDT')),
     'S02_OBV_SWEEP_1H': dict(L=24, tp2_r=4.0, hold=48, symbols=('ETHUSDT','SOLUSDT','1000BONKUSDT')),
+    'S03_DONCHIAN_30D_1H': dict(L=720, tp2_r=3.0, hold=120, symbols=('ETHUSDT','SOLUSDT','1000BONKUSDT','BNBUSDT','XRPUSDT','DOGEUSDT','AVAXUSDT','LINKUSDT','ADAUSDT','SUIUSDT')),
 }
 
 def http(url, data=None, headers=None):
@@ -53,10 +54,28 @@ def closed_bars(symbol, interval, now, **params):
         result.append(dict(t=int(k[0]),end=int(k[6]),o=o,h=h,l=l,c=c,v=v))
     return result
 
-def signal(strategy, symbol, bars):
+def signal(strategy, symbol, bars, btc_bars=None):
     cfg=SETUPS[strategy]
     if symbol not in cfg['symbols']:
         return None
+    if strategy=='S03_DONCHIAN_30D_1H':
+        if not btc_bars or len(btc_bars)<720 or len(bars)<721:
+            return None
+        btc_c=btc_bars[-1]['c']
+        if btc_c<=statistics.mean(x['c'] for x in btc_bars[-168:]) or btc_c<=statistics.mean(x['c'] for x in btc_bars[-720:]):
+            return None
+        b=bars[-1]; h720=max(x['h'] for x in bars[-721:-1])
+        if b['c']<=h720:
+            return None
+        entry=b['c']; risk=entry*0.15; created=b['t']+HOUR; sid=f'{strategy}_{symbol}_{b["t"]//1000}'
+        return dict(signal_id=sid,strategy_id=strategy,setup_id=strategy,symbol=symbol,base=symbol[:-4],quote='USDT',
+                    data_source=DATA_SOURCE,side='LONG',market_type='FUTURES',exchange='BINANCE',timeframe='1h',entry=entry,entry_price=entry,
+                    sl=entry-risk,stop_loss=entry-risk,active_sl=entry-risk,
+                    tp1=entry+risk,tp1_price=entry+risk,
+                    tp2=entry+cfg['tp2_r']*risk,tp2_price=entry+cfg['tp2_r']*risk,
+                    atr14=0.0,sz=0.0,tp1_hit=False,eligible=True,global_status='ACTIVE',lifecycle_status='ACTIVE',
+                    created_at=created,expires_at=created+cfg['hold']*HOUR,ttl_seconds=cfg['hold']*3600,
+                    max_hold_bars=cfg['hold'],bar_open_ms=b['t'],last_checked_ms=created-1)
     bars=bars[-120:]
     if len(bars)!=120 or any(b['t']-a['t']!=HOUR for a,b in zip(bars,bars[1:])):
         raise ValueError('Need 120 contiguous closed hours')
@@ -150,9 +169,10 @@ def main():
             if not bars: raise ValueError('Missing lifecycle data')
             advance(s,bars)
         documents.append(dict(collection='signals',document_id=sid,payload=s,merge=True))
-    symbols=SETUPS['S01_VOL_OBV_IMP_1H']['symbols']; snapshots=[]
+    symbols=tuple(dict.fromkeys(['BTCUSDT']+[s for c in SETUPS.values() for s in c['symbols']])); snapshots=[]; btc_bars=None
     for symbol in symbols:
-        bars=closed_bars(symbol,'1h',now,limit=121)
+        bars=closed_bars(symbol,'1h',now,limit=725)
+        if symbol=='BTCUSDT': btc_bars=bars
         if not bars or bars[-1]['t']!=hour-HOUR: raise ValueError('Latest closed hour missing')
         ticker=binance('/fapi/v1/ticker/24hr',symbol=symbol)
         funding=binance('/fapi/v1/premiumIndex',symbol=symbol)
@@ -166,7 +186,7 @@ def main():
             previous=[s for s in state['signals'].values() if s['strategy_id']==strategy and s['symbol']==symbol]
             blocked=(symbol in paused_syms) or any(s['global_status'] in ('ACTIVE','TP1_HIT') or hour<s.get('closed_at',0)+6*HOUR for s in previous)
             if not blocked:
-                s=signal(strategy,symbol,bars)
+                s=signal(strategy,symbol,bars,btc_bars)
                 if s:
                     state['signals'][s['signal_id']]=s
                     documents.append(dict(collection='signals',document_id=s['signal_id'],payload=s,merge=False))
