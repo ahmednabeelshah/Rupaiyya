@@ -157,12 +157,17 @@ def main():
     if os.environ.get("FIREBASE_SA_JSON"):
         import firebase_admin
         from firebase_admin import credentials, firestore
+        from google.api_core.exceptions import GoogleAPICallError, RetryError
 
         app = firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["FIREBASE_SA_JSON"])))
         try:
             db = firestore.client(app=app)
             db.collection("okx_5m_shadow_features").document(str(latest)).set(evidence)
             evidence["shadow_outcomes_written"] = record_shadow(db, latest, result, time.time_ns() // 1_000_000)
+        except (GoogleAPICallError, RetryError) as exc:
+            # Shadow-only telemetry must never fail the scanner job (e.g. Firestore 429 quota).
+            evidence["firestore_error"] = type(exc).__name__
+            print("SHADOW_FIRESTORE_ERROR", type(exc).__name__, str(exc)[:200])
         finally:
             firebase_admin.delete_app(app)
     print("TAKER_FLOW_PROBE", json.dumps(evidence, allow_nan=False))
