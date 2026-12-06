@@ -1,3 +1,4 @@
+-- Version matches the remote history: this policy was applied directly on Supabase as 20261206073515.
 -- Let the app read the shared (non-user) app_state documents with the public key.
 -- User data, shadow research and every other collection stay private.
 drop policy if exists rupaiyya_public_app_state_read on public.rupaiyya_documents;
