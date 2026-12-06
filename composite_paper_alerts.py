@@ -87,16 +87,14 @@ def publish_plans(plans):
 def main():
     self_test()
     import firebase_admin
-    from firebase_admin import credentials, firestore, messaging
+    from firebase_admin import credentials, messaging
+    import sbdocs
     app=firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["FIREBASE_SA_JSON"])))
-    db=firestore.client(app=app)
-    state=db.collection("app_state")
+    rd=lambda name: sbdocs.read("app_state",name)
     try:
-        public_ref = state.document("composite_paper_signals")
-        current = json.loads((public_ref.get().to_dict() or {}).get("json") or "{}")
-        staged = state.document("composite_paper_staging").get().to_dict() or {}
-        feed = json.loads(staged.get("json") or "{}")
-        prices=json.loads((state.document("scanner_common_prices").get().to_dict() or {}).get("json") or "{}")
+        current = json.loads(rd("composite_paper_signals").get("json") or "{}")
+        feed = json.loads(rd("composite_paper_staging").get("json") or "{}")
+        prices=json.loads(rd("scanner_common_prices").get("json") or "{}")
         now=int(time.time()*1000)
         if feed.get("mode")!="PAPER_RESEARCH" or feed.get("execution_allowed") is not False or not positive(feed.get("expires_at")) or now>=feed["expires_at"]*1000:
             print("COMPOSITE_ALERTS skipped: no unexpired paper feed"); return
@@ -105,12 +103,12 @@ def main():
         candidates=list(feed.get("candidates") or [])
         for page_id in feed.get("page_ids", []):
             if not re.fullmatch(r"composite_paper_signals_[0-9]+_[0-9]+",page_id): continue
-            page=json.loads((state.document(page_id).get().to_dict() or {}).get("json") or "{}")
+            page=json.loads(rd(page_id).get("json") or "{}")
             if page.get("mode")=="PAPER_RESEARCH" and page.get("completed_bar")==feed.get("completed_bar"):
                 candidates.extend(page.get("candidates") or [])
         paused_syms=set()
         try:
-            pdoc=state.document("pulse").get().to_dict() or {}
+            pdoc=rd("pulse")
             paused_syms.update(str(s).upper() for s in (json.loads(pdoc.get("json") or "{}").get("paused_symbols") or []))
         except Exception:
             pass
@@ -128,8 +126,7 @@ def main():
         if paused_syms:
             candidates=[d for d in candidates if (str(d.get("coin","")).upper()+"USDT") not in paused_syms and str(d.get("coin","")).upper() not in paused_syms]
         quotes={q.get("symbol"):q for q in prices.get("prices", [])}
-        ref=state.document("composite_paper_notification_checkpoint")
-        prior=ref.get().to_dict() or {}
+        prior=rd("composite_paper_notification_checkpoint")
         bar=feed.get("completed_bar")
         seen=dict(prior.get("sent") or {}) if prior.get("completed_bar")==bar and prior.get("id_schema")==2 else {}
         plans = [data for d in candidates
@@ -145,9 +142,10 @@ def main():
                 public_feed = {**feed, "page_ids": [], "candidates": released,
                                "candidate_count": len(released), "release_slot": slot,
                                "updated_at": now // 1000}
-                public_ref.set({"json": json.dumps(public_feed), "updated_at": now // 1000,
-                                "completed_bar": bar, "candidate_count": len(released),
-                                "mode": "PAPER_RESEARCH"})
+                sbdocs.write("app_state","composite_paper_signals",
+                             {"json": json.dumps(public_feed), "updated_at": now // 1000,
+                              "completed_bar": bar, "candidate_count": len(released),
+                              "mode": "PAPER_RESEARCH"}, False)
                 print("PAPER_RELEASE_NEW", len(batch), "VISIBLE", len(released))
         candidates = released
         new=updated=failed=0
@@ -171,7 +169,8 @@ def main():
                 failed+=1
                 print("COMPOSITE_ALERT_SEND_ERROR",type(e).__name__)
         if new or updated:
-            ref.set({"completed_bar":bar,"id_schema":2,"sent":seen,"updated_at":int(time.time())})
+            sbdocs.write("app_state","composite_paper_notification_checkpoint",
+                         {"completed_bar":bar,"id_schema":2,"sent":seen,"updated_at":int(time.time())}, False)
         print("COMPOSITE_ALERTS",json.dumps({"mode":"TEST_ONLY_PAPER","candidates":len(candidates),"new_fcm_accepted":new,"updated_fcm_accepted":updated,"failed":failed,"production_signal_writes":0}))
     finally:
         firebase_admin.delete_app(app)

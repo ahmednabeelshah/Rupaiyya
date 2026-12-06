@@ -9,8 +9,6 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from email.utils import parsedate_to_datetime
 
-import firebase_admin
-from firebase_admin import credentials, firestore
 import requests
 
 
@@ -65,14 +63,31 @@ def fetch_feed(source, url, now):
         return []
 
 
-from supabase_market_mirror import mirror_market_document
+import sbdocs
+
+
+def publish(data):
+    """Supabase is authoritative; Firestore is a best-effort secondary copy."""
+    sbdocs.write("app_state", "news", data, merge=True)
+    if not os.environ.get("FIREBASE_SA_JSON"):
+        return
+
+    def to_firestore():
+        import firebase_admin
+        from firebase_admin import credentials, firestore
+
+        app = firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["FIREBASE_SA_JSON"])))
+        try:
+            firestore.client(app=app).collection("app_state").document("news").set(data, merge=True)
+        finally:
+            firebase_admin.delete_app(app)
+
+    sbdocs.firestore_best_effort("news", to_firestore)
+
 
 def main():
     now = int(time.time())
-    app = firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["FIREBASE_SA_JSON"])))
-    db = firestore.client(app=app)
-    ref = db.collection("app_state").document("news")
-    previous = ref.get().to_dict() or {}
+    previous = sbdocs.read("app_state", "news")
     try:
         previous_payload = json.loads(previous.get("json") or "{}")
     except (TypeError, ValueError):
@@ -90,8 +105,7 @@ def main():
             if payload:
                 payload.update(fresh=False, partial=True, last_attempt_at=now*1000)
                 data={"json":json.dumps(payload)}
-                ref.set(data, merge=True)
-                mirror_market_document("news",data)
+                publish(data)
         except (TypeError, ValueError, AttributeError):
             pass
         raise RuntimeError("All news feeds failed; existing cache retained")
@@ -124,8 +138,7 @@ def main():
         "stories": stories,
     }
     data={"json":json.dumps(payload),"updated_at":now}
-    ref.set(data,merge=True)
-    mirror_market_document("news",data)
+    publish(data)
     print(f"Published {len(stories)} stories; newest age {age / 60:.1f} minutes")
 
 

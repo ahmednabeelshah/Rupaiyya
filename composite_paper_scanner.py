@@ -2,6 +2,7 @@
 import json, math, os, time, statistics
 from concurrent.futures import ThreadPoolExecutor
 from collections import defaultdict
+import sbdocs
 
 VERSION = "composite_shadow_v1"
 HOUR = 3600
@@ -125,10 +126,7 @@ def publish_app_paper_feed(db, latest, records=None):
     """Separate read-only app feed of experimental candidates, never production signals."""
     now=int(time.time())
     if now>=latest+2*HOUR: raise RuntimeError("Paper feed closed hour expired")
-    if records is None:
-        from google.cloud.firestore_v1.base_query import FieldFilter
-        docs=db.collection("paper_composite_decisions").where(filter=FieldFilter("signal_bar_open","==",latest)).stream()
-        records={d["coin"]:d for snap in docs if (d:=snap.to_dict()).get("version")==VERSION and d.get("mode")=="PAPER_RESEARCH"}
+    if records is None: raise RuntimeError("records are required")
     rows=[]
     for coin,d in sorted(records.items()):
         side=d.get("candidate_side")
@@ -147,32 +145,29 @@ def publish_app_paper_feed(db, latest, records=None):
             page={"mode":"PAPER_RESEARCH","completed_bar":latest,"candidates":rows[first:first+500]}
             page_raw=json.dumps(page,separators=(",",":"),allow_nan=False)
             if len(page_raw.encode())>800000:raise RuntimeError("Paper page too large")
-            db.collection("app_state").document(page_id).set({"json":page_raw,"updated_at":now,"completed_bar":latest})
+            sbdocs.write("app_state",page_id,{"json":page_raw,"updated_at":now,"completed_bar":latest},False)
             page_ids.append(page_id)
         payload["candidates"]=[];payload["page_ids"]=page_ids
         raw=json.dumps(payload,separators=(",",":"),allow_nan=False)
-    db.collection("app_state").document("composite_paper_staging").set({"json":raw,"updated_at":now,"completed_bar":latest,"candidate_count":len(rows),"mode":"PAPER_RESEARCH"})
+    sbdocs.write("app_state","composite_paper_staging",{"json":raw,"updated_at":now,"completed_bar":latest,"candidate_count":len(rows),"mode":"PAPER_RESEARCH"},False)
     print("APP_PAPER_FEED",json.dumps({"candidates":len(rows),"bar":latest,"mode":"PAPER_RESEARCH","production_writes":0}),flush=True)
     return payload
 
 def main():
     self_test()
-    import firebase_admin
-    from firebase_admin import credentials,firestore
-    app=firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["FIREBASE_SA_JSON"])))
-    db=firestore.client(app=app)
+    db=None
     now=int(time.time()); latest=(now//HOUR-1)*HOUR
-    health=db.collection("app_state").document("composite_scanner_health")
-    prior=health.get().to_dict() or {}
+    def health_set(value): sbdocs.write("app_state","composite_scanner_health",value,True)
+    prior=sbdocs.read("app_state","composite_scanner_health")
     if prior.get("completed_bar")==latest and prior.get("status")=="PAPER_READY" and prior.get("release_schema")==1:
         print("Already completed closed hour",latest,flush=True); return
-    cat=db.collection("app_state").document("catalogue").get().to_dict() or {}
+    cat=sbdocs.read("app_state","catalogue")
     if not 0<=now-float(cat.get("updated_at",0))<=MAX_AGE:
-        health.set({"status":"STALE_CATALOGUE","last_attempt_at":now,"version":VERSION},merge=True)
+        health_set({"status":"STALE_CATALOGUE","last_attempt_at":now,"version":VERSION})
         raise RuntimeError("Catalogue unavailable or stale")
     data=json.loads(cat["json"])
     if data.get("fresh") is not True:
-        health.set({"status":"STALE_CATALOGUE","last_attempt_at":now,"version":VERSION},merge=True)
+        health_set({"status":"STALE_CATALOGUE","last_attempt_at":now,"version":VERSION})
         raise RuntimeError("Market catalogue marked stale")
     assets=defaultdict(dict); eligible={}
     for row in data.get("markets",[]):
@@ -202,27 +197,24 @@ def main():
                       "version":VERSION,"mode":"PAPER_RESEARCH","observed_at":now})
             records[coin]=d
     if len(records)<max(1,math.ceil(len(coins)*.6)):
-        health.set({"status":"INSUFFICIENT_COVERAGE","last_attempt_at":now,"eligible_coins":len(coins),
-                    "covered_coins":len(records),"venue_counts":counts,"version":VERSION},merge=True)
+        health_set({"status":"INSUFFICIENT_COVERAGE","last_attempt_at":now,"eligible_coins":len(coins),
+                    "covered_coins":len(records),"venue_counts":counts,"version":VERSION})
         raise RuntimeError("Insufficient verified composite coverage")
-    decisions=db.collection("paper_composite_decisions")
-    outcomes=db.collection("paper_composite_outcome_batches")
     labels=[]
     writes=[]
     for coin,d in records.items():
-        writes.append((decisions.document(f"{VERSION}_{latest}_{coin}"),d))
-    refs=[decisions.document(f"{VERSION}_{latest-h*HOUR}_{coin}") for coin in instruments for h in HORIZONS]
+        writes.append(("paper_composite_decisions",f"{VERSION}_{latest}_{coin}",d,False))
+    refs=[f"{VERSION}_{latest-h*HOUR}_{coin}" for coin in instruments for h in HORIZONS]
     label_count=0
-    for snap in db.get_all(refs):
-        if not snap.exists: continue
-        d=snap.to_dict(); coin=d["coin"]; horizon=(latest-int(d["signal_bar_open"]))//HOUR
+    for snap_id,d in sbdocs.read_many("paper_composite_decisions",refs).items():
+        coin=d["coin"]; horizon=(latest-int(d["signal_bar_open"]))//HOUR
         if horizon not in HORIZONS: continue
         for v,x in instruments.get(coin,{}).items():
             value=label(v,d,x,horizon)
             if value is None: continue
-            value.update({"coin":coin,"venue":v,"decision_id":snap.id,"version":VERSION,
+            value.update({"coin":coin,"venue":v,"decision_id":snap_id,"version":VERSION,
                           "candidate_side":d["candidate_side"],"mode":"PAPER_RESEARCH"})
-            labels.append({"id":f"{snap.id}_{v}_{horizon}h",**value}); label_count+=1
+            labels.append({"id":f"{snap_id}_{v}_{horizon}h",**value}); label_count+=1
     # Preserve every venue-level outcome in bounded JSON shards; legacy documents remain.
     labels.sort(key=lambda x:x["id"])
     shards=[]; chunk=[]; size=2
@@ -234,20 +226,17 @@ def main():
         chunk.append(row); size+=length
     if chunk: shards.append(chunk)
     for i,chunk in enumerate(shards):
-        writes.append((outcomes.document(f"{VERSION}_{latest}_{i}"),
+        writes.append(("paper_composite_outcome_batches",f"{VERSION}_{latest}_{i}",
                        {"version":VERSION,"closed_bar":latest,"part":i,"parts":len(shards),
-                        "count":len(chunk),"json":json.dumps(chunk,allow_nan=False,separators=(",",":"))}))
+                        "count":len(chunk),"json":json.dumps(chunk,allow_nan=False,separators=(",",":"))},False))
     # Deterministic IDs; repeated run does not create duplicate observations.
-    for offset in range(0,len(writes),350):
-        b=db.batch()
-        for ref,value in writes[offset:offset+350]: b.set(ref,value)
-        b.commit()
+    sbdocs.write_many(writes)
     summary={"release_schema":1,"status":"PAPER_READY","version":VERSION,"completed_bar":latest,"last_attempt_at":now,
              "updated_at":int(time.time()),"covered_coins":len(records),"eligible_coins":len(coins),
              "candidate_count":sum(d["candidate_side"]!="NONE" for d in records.values()),
              "outcome_labels":label_count,"outcome_shards":len(shards),"outcome_collection":"paper_composite_outcome_batches","venue_counts":counts,"live_deployments":0}
     publish_app_paper_feed(db,latest,records)
-    health.set(summary,merge=True)
+    health_set(summary)
     print("FINAL",json.dumps(summary),flush=True)
 
 if __name__=="__main__":

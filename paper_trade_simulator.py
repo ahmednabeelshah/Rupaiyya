@@ -214,13 +214,10 @@ def self_test():
 
 def main():
     self_test()
-    import firebase_admin
-    from firebase_admin import credentials, firestore
+    import sbdocs
     store = PaperStore()
-    app = firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["FIREBASE_SA_JSON"])))
-    try:
-        doc = firestore.client(app=app).collection("app_state").document("scanner_common_prices").get(timeout=20)
-        prices = json.loads((doc.to_dict() or {}).get("json") or "{}")
+    if True:
+        prices = json.loads(sbdocs.read("app_state", "scanner_common_prices").get("json") or "{}")
         quotes = {q["symbol"]: q for q in prices.get("prices", [])} if prices.get("mode") == "REFERENCE_ONLY" else {}
         now_ms = time.time_ns() // 1_000_000
         positions = store.pending()
@@ -234,8 +231,6 @@ def main():
               "events=" + str(sum(counts.values())), "failed=" + str(failed))
         if failed:
             raise RuntimeError("Paper positions failed to advance: " + str(failed))
-    finally:
-        firebase_admin.delete_app(app)
 
 
 if __name__ == "__main__":
