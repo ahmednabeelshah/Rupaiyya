@@ -1,4 +1,4 @@
-"""Exact S01/S02 closed-hour scanner. Supabase documents plus Android Firebase bridge.
+"""Exact S01/S02/S03/V04 closed-hour scanner. Supabase documents plus Android Firebase bridge.
 
 STD uses ddof=0; rolling windows include signal bar. EMA adjust=False,
 first-close seed. ATR first TR=high-low, initial 14-TR SMA, Wilder thereafter.
@@ -23,6 +23,13 @@ SETUPS = {
     'S01_VOL_OBV_IMP_1H': dict(L=12, tp2_r=4.5, hold=24, symbols=('BTCUSDT','ETHUSDT','SOLUSDT','1000BONKUSDT')),
     'S02_OBV_SWEEP_1H': dict(L=24, tp2_r=4.0, hold=48, symbols=('ETHUSDT','SOLUSDT','1000BONKUSDT')),
     'S03_DONCHIAN_30D_1H': dict(L=720, tp2_r=3.0, hold=120, symbols=('ETHUSDT','SOLUSDT','1000BONKUSDT','BNBUSDT','XRPUSDT','DOGEUSDT','AVAXUSDT','LINKUSDT','ADAUSDT','SUIUSDT')),
+    'V04_VR_MOMENTUM_1H': dict(
+        L=480, tp2_r=3.0, hold=120,
+        symbols=(
+            'BTCUSDT','ETHUSDT','SOLUSDT','BNBUSDT','XRPUSDT','DOGEUSDT','AVAXUSDT','LINKUSDT','ADAUSDT','SUIUSDT',
+            'AXSUSDT','THETAUSDT','1INCHUSDT','RUNEUSDT','ALGOUSDT','IOTAUSDT','SUSHIUSDT','GRTUSDT','XLMUSDT','ZRXUSDT','NEARUSDT','DASHUSDT'
+        ),
+    ),
 }
 
 def http(url, data=None, headers=None):
@@ -54,6 +61,42 @@ def closed_bars(symbol, interval, now, **params):
         result.append(dict(t=int(k[0]),end=int(k[6]),o=o,h=h,l=l,c=c,v=v))
     return result
 
+def _compute_vr24_and_liquidity(bars):
+    """Exact match to Databricks V04 discovery kernel:
+    - Lo-MacKinlay Variance Ratio VR(24 / 1) over rolling 168h window > 1.35
+    - Amihud 24h illiquidity < 2.0 * rolling 336h median
+    """
+    n = len(bars)
+    if n < 528:
+        return 0.0, False
+
+    closes = [x['c'] for x in bars]
+    vols = [x['v'] for x in bars]
+
+    # 1h returns (aligned so r1[k] = closes[k]/closes[k-1] - 1.0, r1[0] = 0.0)
+    r1 = [0.0] + [closes[k] / closes[k - 1] - 1.0 for k in range(1, n)]
+
+    # Last 168 1h returns for var1
+    w_r1 = r1[-168:]
+    mean_r1 = sum(w_r1) / 168.0
+    var1 = sum((x - mean_r1) ** 2 for x in w_r1) / 167.0
+
+    # Last 168 24h returns (indices k from n-168 to n-1, each comparing closes[k] vs closes[k-24])
+    w_r24 = [closes[k] / closes[k - 24] - 1.0 for k in range(n - 168, n)]
+    mean_r24 = sum(w_r24) / 168.0
+    var24 = sum((x - mean_r24) ** 2 for x in w_r24) / 167.0
+
+    vr24 = var24 / (24.0 * (var1 + 1e-12))
+
+    # Amihud 24h rolling illiquidity over last 336 hours
+    amihud_1h = [abs(r1[k]) / (closes[k] * vols[k] + 1e-6) for k in range(n - 360, n)]
+    amihud24_series = [sum(amihud_1h[j - 24 : j]) / 24.0 for j in range(24, len(amihud_1h) + 1)]
+    curr_amihud24 = amihud24_series[-1]
+    med_amihud24 = statistics.median(amihud24_series[-336:])
+    liq_healthy = curr_amihud24 < (med_amihud24 * 2.0 + 1e-18)
+
+    return vr24, liq_healthy
+
 def signal(strategy, symbol, bars, btc_bars=None):
     cfg=SETUPS[strategy]
     if symbol not in cfg['symbols']:
@@ -74,6 +117,24 @@ def signal(strategy, symbol, bars, btc_bars=None):
                     tp1=entry+risk,tp1_price=entry+risk,
                     tp2=entry+cfg['tp2_r']*risk,tp2_price=entry+cfg['tp2_r']*risk,
                     atr14=0.0,sz=0.0,tp1_hit=False,eligible=True,global_status='ACTIVE',lifecycle_status='ACTIVE',
+                    created_at=created,expires_at=created+cfg['hold']*HOUR,ttl_seconds=cfg['hold']*3600,
+                    max_hold_bars=cfg['hold'],bar_open_ms=b['t'],last_checked_ms=created-1)
+    if strategy=='V04_VR_MOMENTUM_1H':
+        if len(bars)<530:
+            return None
+        b=bars[-1]; h480=max(x['h'] for x in bars[-481:-1])
+        if b['c']<=h480:
+            return None
+        vr24, liq_healthy = _compute_vr24_and_liquidity(bars)
+        if vr24 <= 1.35 or not liq_healthy:
+            return None
+        entry=b['c']; risk=entry*0.15; created=b['t']+HOUR; sid=f'{strategy}_{symbol}_{b["t"]//1000}'
+        return dict(signal_id=sid,strategy_id=strategy,setup_id=strategy,symbol=symbol,base=symbol[:-4],quote='USDT',
+                    data_source=DATA_SOURCE,side='LONG',market_type='FUTURES',exchange='BINANCE',timeframe='1h',entry=entry,entry_price=entry,
+                    sl=entry-risk,stop_loss=entry-risk,active_sl=entry-risk,
+                    tp1=entry+risk,tp1_price=entry+risk,
+                    tp2=entry+cfg['tp2_r']*risk,tp2_price=entry+cfg['tp2_r']*risk,
+                    atr14=0.0,sz=round(vr24,4),tp1_hit=False,eligible=True,global_status='ACTIVE',lifecycle_status='ACTIVE',
                     created_at=created,expires_at=created+cfg['hold']*HOUR,ttl_seconds=cfg['hold']*3600,
                     max_hold_bars=cfg['hold'],bar_open_ms=b['t'],last_checked_ms=created-1)
     bars=bars[-120:]
@@ -196,7 +257,7 @@ def main():
     ai_digest=str((ai_doc.get('weekly_digest') or {}).get('answer') or '').strip()
     rm=float(ai_ov.get('risk_multiplier') or 1.0)
     r_lvl='ELEVATED' if paused_syms or rm<1.0 else ('FAVORABLE' if rm>1.0 else 'NORMAL') if ai_ov else 'UNASSESSED'
-    base_sum=f'{gain} gainers, {loss} decliners across four Binance futures contracts.'
+    base_sum=f'{gain} gainers, {loss} decliners across {len(snapshots)} Binance futures contracts.'
     full_sum=f'{base_sum} AI Audit: {ai_note}' if ai_note else base_sum
     pulse=dict(data_source=DATA_SOURCE,updated_at=now,fresh=True,sentiment='BULLISH' if gain>loss else 'BEARISH' if loss>gain else 'NEUTRAL',
                summary=full_sum[:420],ai_weekly_digest=ai_digest,paused_symbols=sorted(paused_syms),risk_multiplier=rm,
