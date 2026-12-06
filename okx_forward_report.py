@@ -87,41 +87,30 @@ def portfolio_check(records, outcomes, now_ms):
 
 
 def main():
-    import firebase_admin
-    from firebase_admin import credentials, firestore
-    from google.cloud.firestore_v1 import FieldFilter
+    import requests
 
-    app = firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["FIREBASE_SA_JSON"])))
-    try:
-        db = firestore.client(app=app)
-        now_ms = time.time_ns() // 1_000_000
-        start_ms = now_ms - 7 * DAY_MS
-        rows = db.collection("okx_5m_shadow_decisions").where(
-            filter=FieldFilter("bar_open_ms", ">=", start_ms)
-        ).stream(timeout=45)
-        records = {doc.id: row for doc in rows
-                   if (row := doc.to_dict()).get("version") == VERSION
-                   and row.get("symbol") in MARKETS and row["bar_open_ms"] < now_ms}
-        maturity = [key for key, row in records.items() if row.get("side") in ("LONG", "SHORT")
-                    and row["entry_bar_ms"] + HOLD_BARS * BAR_MS <= now_ms]
-        outcomes = {}
-        collection = db.collection("okx_5m_shadow_outcomes")
-        for offset in range(0, len(maturity), 100):
-            refs = [collection.document(key) for key in maturity[offset:offset + 100]]
-            outcomes.update({snap.id: snap.to_dict() for snap in db.get_all(refs, timeout=30) if snap.exists})
-        report = {
-            "version": VERSION, "window_start_ms": start_ms, "as_of_ms": now_ms,
-            "mode": "SHADOW_ONLY",
-            "total": summarize(records.items(), outcomes, now_ms),
-            "portfolio_check": portfolio_check(records, outcomes, now_ms),
-            "markets": {symbol: summarize(
-                ((key, row) for key, row in records.items() if row["symbol"] == symbol), outcomes, now_ms
-            ) for symbol in MARKETS},
-            "metric_scope": "Per-trade net returns; overlapping trades and funding are not modeled as portfolio results.",
-        }
-        print("FORWARD_REPORT", json.dumps(report, allow_nan=False, sort_keys=True))
-    finally:
-        firebase_admin.delete_app(app)
+    from okx_taker_flow_probe import sb_range
+
+    now_ms = time.time_ns() // 1_000_000
+    start_ms = now_ms - 7 * DAY_MS
+    with requests.Session() as session:
+        id_from, id_to = f"{VERSION}_{start_ms}", f"{VERSION}_{now_ms}~"
+        rows = sb_range(session, "okx_5m_shadow_decisions", id_from, id_to)
+        records = {key: row for key, row in rows.items()
+                   if row.get("version") == VERSION and row.get("symbol") in MARKETS
+                   and start_ms <= row["bar_open_ms"] < now_ms}
+        outcomes = sb_range(session, "okx_5m_shadow_outcomes", id_from, id_to)
+    report = {
+        "version": VERSION, "window_start_ms": start_ms, "as_of_ms": now_ms,
+        "mode": "SHADOW_ONLY",
+        "total": summarize(records.items(), outcomes, now_ms),
+        "portfolio_check": portfolio_check(records, outcomes, now_ms),
+        "markets": {symbol: summarize(
+            ((key, row) for key, row in records.items() if row["symbol"] == symbol), outcomes, now_ms
+        ) for symbol in MARKETS},
+        "metric_scope": "Per-trade net returns; overlapping trades and funding are not modeled as portfolio results.",
+    }
+    print("FORWARD_REPORT", json.dumps(report, allow_nan=False, sort_keys=True))
 
 
 if __name__ == "__main__":
