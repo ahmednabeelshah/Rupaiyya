@@ -1,0 +1,81 @@
+name: Push demo signals
+# Manual only. Writes 4 DEMO signals (live OKX prices) into the Firestore `signals` collection
+# so they appear in the app's Signals deck for a screen recording. Re-running first removes
+# earlier demo docs (setup_id == "DEMO_OKX") so nothing accumulates.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-demo-signals
+  cancel-in-progress: false
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install firebase-admin==6.6.0
+      - name: Fetch live OKX prices and write demo signals
+        run: |
+          python - <<'PY'
+          import os, json, time, datetime as dt
+          from urllib.request import Request, urlopen
+          import firebase_admin
+          from firebase_admin import credentials, firestore
+
+          PAIRS = [("SOL", "LONG"), ("ETH", "LONG"), ("BTC", "LONG"), ("AVAX", "SHORT")]
+          TTL = 1200  # seconds (20 min)
+
+          def last_price(coin):
+              url = f"https://www.okx.com/api/v5/market/ticker?instId={coin}-USDT-SWAP"
+              for attempt in range(3):
+                  try:
+                      with urlopen(Request(url, headers={"User-Agent": "demo-signals"}), timeout=15) as r:
+                          price = float(json.load(r)["data"][0]["last"])
+                      if price > 0: return price
+                  except Exception as exc:
+                      print("OKX_RETRY", coin, attempt, type(exc).__name__, flush=True)
+                      time.sleep(2)
+              raise SystemExit(f"No live OKX price for {coin}; refusing to write a made-up price")
+
+          now = int(time.time()); bar = now // 900 * 900
+          created = dt.datetime.fromtimestamp(now, dt.timezone.utc)
+          expires = created + dt.timedelta(seconds=TTL)
+          ist = (created + dt.timedelta(hours=5, minutes=30)).strftime("%d %b %Y, %I:%M %p IST")
+
+          docs = []
+          for coin, side in PAIRS:
+              e = last_price(coin); long = side == "LONG"
+              sl  = round(e * (0.994 if long else 1.006), 6)
+              tp1 = round(e * (1.006 if long else 0.994), 6)
+              tp2 = round(e * (1.012 if long else 0.988), 6)
+              sid = f"DEMO_OKX_{coin}USDT_{bar}"
+              docs.append((sid, {
+                  "sl": sl, "tp1": tp1, "tp2": tp2, "base": coin, "rank": 1, "side": side, "entry": e,
+                  "quote": "USDT", "tp1_r": 1, "tp2_r": 2, "symbol": coin + "USDT", "tp1_hit": False,
+                  "batch_id": "DEMO", "setup_id": "DEMO_OKX", "active_sl": sl, "signal_id": sid, "stop_bars": 1,
+                  "created_at": created, "expires_at": expires, "bar_open_ms": bar * 1000, "ttl_seconds": TTL,
+                  "shadow_final": False, "global_status": "OPEN", "eligible": True, "max_hold_bars": 48,
+                  "shadow_status": "OPEN", "signal_time_ist": ist, "actual_outcome_r": 0, "shadow_outcome_r": 0,
+              }))
+
+          app = firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ["FIREBASE_SA_JSON"])))
+          try:
+              db = firestore.client(app=app)
+              col = db.collection("signals")
+              old = list(col.where("setup_id", "==", "DEMO_OKX").stream(retry=None, timeout=30))
+              batch = db.batch()
+              for d in old: batch.delete(d.reference)
+              for sid, payload in docs: batch.set(col.document(sid), payload)
+              batch.commit()
+              print("DEMO_SIGNALS_REMOVED_OLD", len(old), flush=True)
+              for sid, p in docs:
+                  print("DEMO_SIGNAL", sid, p["side"], p["entry"], p["sl"], p["tp1"], p["tp2"], "expires", expires.isoformat(), flush=True)
+          finally:
+              firebase_admin.delete_app(app)
+          PY
