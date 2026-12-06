@@ -1,0 +1,161 @@
+{
+  "collection": "signals",
+  "documents": [
+    {
+      "document_id": "DEMO_OKX_SOLUSDT_1796562000",
+      "payload": {
+        "sl": 61.22046,
+        "tp1": 61.95954,
+        "tp2": 62.32908,
+        "base": "SOL",
+        "rank": 1,
+        "side": "LONG",
+        "entry": 61.59,
+        "quote": "USDT",
+        "tp1_r": 1,
+        "tp2_r": 2,
+        "symbol": "SOLUSDT",
+        "tp1_hit": false,
+        "batch_id": "DEMO",
+        "setup_id": "DEMO_OKX",
+        "active_sl": 61.22046,
+        "signal_id": "DEMO_OKX_SOLUSDT_1796562000",
+        "stop_bars": 1,
+        "created_at": {
+          "value": "2026-12-06T13:09:33+00:00",
+          "__firestore_type": "timestamp"
+        },
+        "expires_at": {
+          "value": "2026-12-06T13:24:33+00:00",
+          "__firestore_type": "timestamp"
+        },
+        "bar_open_ms": 1796562000000,
+        "ttl_seconds": 900,
+        "shadow_final": false,
+        "global_status": "OPEN",
+        "max_hold_bars": 48,
+        "shadow_status": "OPEN",
+        "signal_time_ist": "06 Dec 2026, 06:39 PM IST",
+        "actual_outcome_r": 0,
+        "shadow_outcome_r": 0
+      }
+    },
+    {
+      "document_id": "DEMO_OKX_ETHUSDT_1796562000",
+      "payload": {
+        "sl": 1425.66438,
+        "tp1": 1442.87562,
+        "tp2": 1451.48124,
+        "base": "ETH",
+        "rank": 1,
+        "side": "LONG",
+        "entry": 1434.27,
+        "quote": "USDT",
+        "tp1_r": 1,
+        "tp2_r": 2,
+        "symbol": "ETHUSDT",
+        "tp1_hit": false,
+        "batch_id": "DEMO",
+        "setup_id": "DEMO_OKX",
+        "active_sl": 1425.66438,
+        "signal_id": "DEMO_OKX_ETHUSDT_1796562000",
+        "stop_bars": 1,
+        "created_at": {
+          "value": "2026-12-06T13:09:33+00:00",
+          "__firestore_type": "timestamp"
+        },
+        "expires_at": {
+          "value": "2026-12-06T13:24:33+00:00",
+          "__firestore_type": "timestamp"
+        },
+        "bar_open_ms": 1796562000000,
+        "ttl_seconds": 900,
+        "shadow_final": false,
+        "global_status": "OPEN",
+        "max_hold_bars": 48,
+        "shadow_status": "OPEN",
+        "signal_time_ist": "06 Dec 2026, 06:39 PM IST",
+        "actual_outcome_r": 0,
+        "shadow_outcome_r": 0
+      }
+    },
+    {
+      "document_id": "DEMO_OKX_BTCUSDT_1796562000",
+      "payload": {
+        "sl": 46412.5438,
+        "tp1": 46972.8562,
+        "tp2": 47253.0124,
+        "base": "BTC",
+        "rank": 1,
+        "side": "LONG",
+        "entry": 46692.7,
+        "quote": "USDT",
+        "tp1_r": 1,
+        "tp2_r": 2,
+        "symbol": "BTCUSDT",
+        "tp1_hit": false,
+        "batch_id": "DEMO",
+        "setup_id": "DEMO_OKX",
+        "active_sl": 46412.5438,
+        "signal_id": "DEMO_OKX_BTCUSDT_1796562000",
+        "stop_bars": 1,
+        "created_at": {
+          "value": "2026-12-06T13:09:33+00:00",
+          "__firestore_type": "timestamp"
+        },
+        "expires_at": {
+          "value": "2026-12-06T13:24:33+00:00",
+          "__firestore_type": "timestamp"
+        },
+        "bar_open_ms": 1796562000000,
+        "ttl_seconds": 900,
+        "shadow_final": false,
+        "global_status": "OPEN",
+        "max_hold_bars": 48,
+        "shadow_status": "OPEN",
+        "signal_time_ist": "06 Dec 2026, 06:39 PM IST",
+        "actual_outcome_r": 0,
+        "shadow_outcome_r": 0
+      }
+    },
+    {
+      "document_id": "DEMO_OKX_AVAXUSDT_1796562000",
+      "payload": {
+        "sl": 5.686918,
+        "tp1": 5.619082,
+        "tp2": 5.585164,
+        "base": "AVAX",
+        "rank": 1,
+        "side": "SHORT",
+        "entry": 5.653,
+        "quote": "USDT",
+        "tp1_r": 1,
+        "tp2_r": 2,
+        "symbol": "AVAXUSDT",
+        "tp1_hit": false,
+        "batch_id": "DEMO",
+        "setup_id": "DEMO_OKX",
+        "active_sl": 5.686918,
+        "signal_id": "DEMO_OKX_AVAXUSDT_1796562000",
+        "stop_bars": 1,
+        "created_at": {
+          "value": "2026-12-06T13:09:33+00:00",
+          "__firestore_type": "timestamp"
+        },
+        "expires_at": {
+          "value": "2026-12-06T13:24:33+00:00",
+          "__firestore_type": "timestamp"
+        },
+        "bar_open_ms": 1796562000000,
+        "ttl_seconds": 900,
+        "shadow_final": false,
+        "global_status": "OPEN",
+        "max_hold_bars": 48,
+        "shadow_status": "OPEN",
+        "signal_time_ist": "06 Dec 2026, 06:39 PM IST",
+        "actual_outcome_r": 0,
+        "shadow_outcome_r": 0
+      }
+    }
+  ]
+}
