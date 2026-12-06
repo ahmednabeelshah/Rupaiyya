@@ -23,6 +23,7 @@ SETUPS = {
     'S01_VOL_OBV_IMP_1H': dict(L=12, tp2_r=4.5, hold=24, symbols=('BTCUSDT','ETHUSDT','SOLUSDT','1000BONKUSDT')),
     'S02_OBV_SWEEP_1H': dict(L=24, tp2_r=4.0, hold=48, symbols=('ETHUSDT','SOLUSDT','1000BONKUSDT')),
     'S03_DONCHIAN_30D_1H': dict(L=720, tp2_r=3.0, hold=120, symbols=('ETHUSDT','SOLUSDT','1000BONKUSDT','BNBUSDT','XRPUSDT','DOGEUSDT','AVAXUSDT','LINKUSDT','ADAUSDT','SUIUSDT')),
+<<<<<<< Updated upstream
     'V04_VR_MOMENTUM_1H': dict(
         L=480, tp2_r=3.0, hold=120,
         symbols=(
@@ -30,6 +31,10 @@ SETUPS = {
             'AXSUSDT','THETAUSDT','1INCHUSDT','RUNEUSDT','ALGOUSDT','IOTAUSDT','SUSHIUSDT','GRTUSDT','XLMUSDT','ZRXUSDT','NEARUSDT','DASHUSDT'
         ),
     ),
+=======
+    'B01_FRI_CLOSE_WKND_DRIFT': dict(L=24, tp2_r=2.0, hold=44, symbols=('ETHUSDT','SOLUSDT','1000BONKUSDT','BNBUSDT','XRPUSDT','DOGEUSDT','AVAXUSDT','LINKUSDT','ADAUSDT','SUIUSDT')),
+    'D03_HURST60_DONCHIAN_120H': dict(L=720, tp2_r=3.0, hold=120, symbols=('ETHUSDT','SOLUSDT','1000BONKUSDT','BNBUSDT','XRPUSDT','DOGEUSDT','AVAXUSDT','LINKUSDT','ADAUSDT','SUIUSDT')),
+>>>>>>> Stashed changes
 }
 
 def http(url, data=None, headers=None):
@@ -119,6 +124,7 @@ def signal(strategy, symbol, bars, btc_bars=None):
                     atr14=0.0,sz=0.0,tp1_hit=False,eligible=True,global_status='ACTIVE',lifecycle_status='ACTIVE',
                     created_at=created,expires_at=created+cfg['hold']*HOUR,ttl_seconds=cfg['hold']*3600,
                     max_hold_bars=cfg['hold'],bar_open_ms=b['t'],last_checked_ms=created-1)
+<<<<<<< Updated upstream
     if strategy=='V04_VR_MOMENTUM_1H':
         if len(bars)<530:
             return None
@@ -127,6 +133,54 @@ def signal(strategy, symbol, bars, btc_bars=None):
             return None
         vr24, liq_healthy = _compute_vr24_and_liquidity(bars)
         if vr24 <= 1.35 or not liq_healthy:
+=======
+    if strategy=='B01_FRI_CLOSE_WKND_DRIFT':
+        if not btc_bars or len(btc_bars)<720 or len(bars)<25:
+            return None
+        b=bars[-1]
+        dow=((b['t']//86400000)+4)%7
+        hod=(b['t']%86400000)//3600000
+        if dow!=4 or hod!=20:
+            return None
+        btc_c=btc_bars[-1]['c']
+        if btc_c<=statistics.mean(x['c'] for x in btc_bars[-168:]) or btc_c<=statistics.mean(x['c'] for x in btc_bars[-720:]):
+            return None
+        w24=bars[-24:]
+        sv=sum((((x['c']-x['l'])-(x['h']-x['c']))/max(x['h']-x['l'],1e-12))*x['v'] for x in w24)
+        vv=sum(x['v'] for x in w24)
+        if (sv/max(vv,1e-12))<=0.15:
+            return None
+        entry=b['c']; risk=entry*0.08; created=b['t']+HOUR; sid=f'{strategy}_{symbol}_{b["t"]//1000}'
+        return dict(signal_id=sid,strategy_id=strategy,setup_id=strategy,symbol=symbol,base=symbol[:-4],quote='USDT',
+                    data_source=DATA_SOURCE,side='LONG',market_type='FUTURES',exchange='BINANCE',timeframe='1h',entry=entry,entry_price=entry,
+                    sl=entry-risk,stop_loss=entry-risk,active_sl=entry-risk,
+                    tp1=entry+risk,tp1_price=entry+risk,
+                    tp2=entry+cfg['tp2_r']*risk,tp2_price=entry+cfg['tp2_r']*risk,
+                    atr14=0.0,sz=0.0,tp1_hit=False,eligible=True,global_status='ACTIVE',lifecycle_status='ACTIVE',
+                    created_at=created,expires_at=created+cfg['hold']*HOUR,ttl_seconds=cfg['hold']*3600,
+                    max_hold_bars=cfg['hold'],bar_open_ms=b['t'],last_checked_ms=created-1)
+    if strategy=='D03_HURST60_DONCHIAN_120H':
+        if not btc_bars or len(btc_bars)<720 or len(bars)<721:
+            return None
+        btc_c=btc_bars[-1]['c']
+        if btc_c<=statistics.mean(x['c'] for x in btc_bars[-168:]) or btc_c<=statistics.mean(x['c'] for x in btc_bars[-720:]):
+            return None
+        b=bars[-1]; h720=max(x['h'] for x in bars[-721:-1])
+        if b['c']<=h720:
+            return None
+        w97=bars[-97:]
+        r96=[(w97[k]['c']-w97[k-1]['c'])/max(w97[k-1]['c'],1e-12) for k in range(1,97)]
+        mr=sum(r96)/96.0
+        cum=c_min=c_max=sq=0.0
+        for rv in r96:
+            d=rv-mr; cum+=d; sq+=d*d
+            if cum<c_min: c_min=cum
+            if cum>c_max: c_max=cum
+        sd=math.sqrt(max(sq/96.0,1e-14))
+        rs=(c_max-c_min)/sd
+        hurst=(math.log(rs)/math.log(96.0)) if rs>1e-6 else 0.5
+        if hurst<=0.60:
+>>>>>>> Stashed changes
             return None
         entry=b['c']; risk=entry*0.15; created=b['t']+HOUR; sid=f'{strategy}_{symbol}_{b["t"]//1000}'
         return dict(signal_id=sid,strategy_id=strategy,setup_id=strategy,symbol=symbol,base=symbol[:-4],quote='USDT',
@@ -134,7 +188,11 @@ def signal(strategy, symbol, bars, btc_bars=None):
                     sl=entry-risk,stop_loss=entry-risk,active_sl=entry-risk,
                     tp1=entry+risk,tp1_price=entry+risk,
                     tp2=entry+cfg['tp2_r']*risk,tp2_price=entry+cfg['tp2_r']*risk,
+<<<<<<< Updated upstream
                     atr14=0.0,sz=round(vr24,4),tp1_hit=False,eligible=True,global_status='ACTIVE',lifecycle_status='ACTIVE',
+=======
+                    atr14=0.0,sz=0.0,tp1_hit=False,eligible=True,global_status='ACTIVE',lifecycle_status='ACTIVE',
+>>>>>>> Stashed changes
                     created_at=created,expires_at=created+cfg['hold']*HOUR,ttl_seconds=cfg['hold']*3600,
                     max_hold_bars=cfg['hold'],bar_open_ms=b['t'],last_checked_ms=created-1)
     bars=bars[-120:]
