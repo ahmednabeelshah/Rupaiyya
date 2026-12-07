@@ -1,5 +1,7 @@
 name: Databricks research sync
 on:
+  schedule:
+    - cron: '17 * * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -17,6 +19,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   exchange:
+    # Pause scheduled runs if repository becomes private, pending free-budget review.
+    if: github.event_name != 'schedule' || github.event.repository.private == false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -29,5 +33,5 @@ jobs:
           DATABRICKS_PRIMARY_TOKEN: ${{ secrets.DATABRICKS_PRIMARY_TOKEN }}
           DATABRICKS_SECONDARY_HOST: ${{ secrets.DATABRICKS_SECONDARY_HOST }}
           DATABRICKS_SECONDARY_TOKEN: ${{ secrets.DATABRICKS_SECONDARY_TOKEN }}
-          SYNC_MODE: ${{ inputs.mode }}
+          SYNC_MODE: ${{ github.event_name == 'schedule' && 'sync' || inputs.mode }}
         run: python3 tools/databricks_research_sync.py --mode "$SYNC_MODE"
