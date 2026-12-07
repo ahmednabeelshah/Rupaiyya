@@ -1,0 +1,30 @@
+name: Databricks jobs preflight
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - tools/databricks_jobs_preflight.py
+      - .github/workflows/databricks-jobs-preflight.yml
+permissions:
+  contents: read
+concurrency:
+  group: databricks-jobs-preflight
+  cancel-in-progress: false
+jobs:
+  preflight:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test safety checks
+        run: |
+          python3 -m py_compile tools/databricks_jobs_preflight.py
+          python3 tools/databricks_jobs_preflight.py --self-test
+      - name: Discover target job without execution
+        env:
+          DATABRICKS_PRIMARY_HOST: ${{ secrets.DATABRICKS_PRIMARY_HOST }}
+          DATABRICKS_PRIMARY_JOBS_TOKEN: ${{ secrets.DATABRICKS_PRIMARY_JOBS_TOKEN }}
+        run: python3 tools/databricks_jobs_preflight.py
