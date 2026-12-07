@@ -34,9 +34,9 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class ApiError(Exception):
-    def __init__(self, code):
+    def __init__(self, code, context):
         self.code = code
-        super().__init__("Files API HTTP " + str(code))
+        super().__init__(context + ": Files API HTTP " + str(code))
 
 
 def digest(data):
@@ -76,7 +76,7 @@ class Client:
                 code = exc.code
                 exc.close()
                 if code not in (408, 429, 500, 502, 503, 504) or attempt == 4:
-                    raise ApiError(code) from None
+                    raise ApiError(code, self.label + " " + method + " " + kind + (" research volume root" if path == VOLUME else " research subpath")) from None
             except (URLError, TimeoutError, HTTPException, OSError):
                 if attempt == 4:
                     raise RuntimeError("Files API transport failure") from None
@@ -226,8 +226,16 @@ def main():
     if primary.host == secondary.host:
         raise RuntimeError("Hosts must be distinct")
     # Fail before writes if either research volume is unavailable.
-    primary.ls(VOLUME)
-    secondary.ls(VOLUME)
+    failures = []
+    for client in (primary, secondary):
+        try:
+            client.ls(VOLUME)
+            print(client.label + ": research volume accessible", flush=True)
+        except ApiError as exc:
+            print(str(exc), flush=True)
+            failures.append(client.label)
+    if failures:
+        raise RuntimeError("Research volume unavailable in " + ", ".join(failures) + "; check catalog/schema/volume and token permissions")
     exchange(secondary, primary, args.mode)
     exchange(primary, secondary, args.mode)
     print("COMPLETE: " + args.mode + "; no Spark or production changes", flush=True)
