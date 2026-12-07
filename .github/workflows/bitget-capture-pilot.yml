@@ -1,0 +1,34 @@
+name: Bitget incremental capture pilot
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/bitget-capture-pilot.yml
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Inspect receipt or submit the one-time pilot
+        type: choice
+        options: [status, launch]
+        default: status
+permissions:
+  contents: read
+concurrency:
+  group: bitget-capture-pilot
+  cancel-in-progress: false
+jobs:
+  pilot:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test launch safety guards
+        run: python3 tools/databricks_bitget_pilot.py --mode test
+      - name: Submit or inspect pilot
+        env:
+          DATABRICKS_PRIMARY_HOST: ${{ secrets.DATABRICKS_PRIMARY_HOST }}
+          DATABRICKS_PRIMARY_TOKEN: ${{ secrets.DATABRICKS_PRIMARY_TOKEN }}
+          DATABRICKS_PRIMARY_JOBS_TOKEN: ${{ secrets.DATABRICKS_PRIMARY_JOBS_TOKEN }}
+          PILOT_MODE: ${{ github.event_name == 'push' && 'launch' || inputs.mode }}
+        run: python3 tools/databricks_bitget_pilot.py --mode "$PILOT_MODE"
