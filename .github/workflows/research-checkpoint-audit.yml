@@ -1,0 +1,61 @@
+name: Research checkpoint compatibility audit
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/research-checkpoint-audit.yml
+permissions:
+  contents: read
+concurrency:
+  group: research-checkpoint-audit
+  cancel-in-progress: false
+jobs:
+  audit:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare frozen research checkpoints to primary inventory
+        env:
+          DATABRICKS_PRIMARY_HOST: ${{ secrets.DATABRICKS_PRIMARY_HOST }}
+          DATABRICKS_PRIMARY_TOKEN: ${{ secrets.DATABRICKS_PRIMARY_TOKEN }}
+          DATABRICKS_SECONDARY_HOST: ${{ secrets.DATABRICKS_SECONDARY_HOST }}
+          DATABRICKS_SECONDARY_TOKEN: ${{ secrets.DATABRICKS_SECONDARY_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import sys, json, re
+          sys.path.insert(0, "tools")
+          from databricks_research_sync import Client, VOLUME
+          def main():
+              p, s = Client("PRIMARY"), Client("SECONDARY")
+              if p.host == s.host:
+                  raise RuntimeError("Workspace identity mismatch")
+              root = VOLUME + "/exports/operational_engine_v1"
+              entries = p.ls(root)
+              candidates = [x for n,x in entries.items() if re.fullmatch(r"inventory_[0-9a-f]{32}\.json", n) and not x["is_directory"]]
+              if not candidates:
+                  raise RuntimeError("Primary inventory absent")
+              latest = max(candidates, key=lambda x: (int(x["last_modified"]), x["name"]))
+              inventory = json.loads(p.call("files", latest["path"], limit=1024**2))
+              frozen = json.loads(s.call("files", VOLUME + "/exports/candle_store_v1/manifest.json", limit=4*1024**2))
+              if inventory.get("status") != "PRIMARY_SOURCE_INVENTORY_COMPLETE" or frozen.get("status") != "STORE_COMPLETE":
+                  raise RuntimeError("Unexpected manifest status")
+              versions = frozen["versions"]
+              local = {r["table"]: r for r in inventory["sources"]}
+              results = []
+              for name, version in versions.items():
+                  if not name.startswith("account1_data.default.") or type(version) is not int or version < 0:
+                      raise RuntimeError("Invalid frozen source version")
+                  row = local.get("workspace.default." + name.rsplit(".",1)[-1], {})
+                  compatible = (row.get("status") == "INSPECTED" and row.get("format") == "delta" and row.get("row_tracking") is True and row.get("required_columns_present") is True and bool(row.get("table_id")) and type(row.get("version")) is int and row["version"] >= version)
+                  results.append({"name": name.rsplit(".",1)[-1], "compatible": compatible, "advanced": compatible and row["version"] > version})
+              pilot = next((r for r in results if r["name"] == "rupaiyya_candles_bitget"), {})
+              print(json.dumps({"status":"CHECKPOINT_COMPATIBILITY_AUDITED","frozen_sources":len(results),"compatible_version_candidates":sum(r["compatible"] for r in results),"advanced_version_candidates":sum(r["advanced"] for r in results),"bitget_pilot_candidate":bool(pilot.get("compatible")),"source_lineage_verified":False,"capture_authorized":False,"deployment_authorized":False}, sort_keys=True))
+          try:
+              main()
+          except Exception as e:
+              print("Audit failed: " + type(e).__name__, file=sys.stderr)
+              sys.exit(1)
+          PY
