@@ -1,0 +1,44 @@
+name: Databricks research job provisioning
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/databricks-job-provision.yml
+      - tools/databricks_job_provision.py
+permissions:
+  contents: read
+concurrency:
+  group: databricks-job-provision
+  cancel-in-progress: false
+jobs:
+  provision:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate isolated research code
+        run: |
+          python3 -m py_compile research/operational_engine.py tools/databricks_job_provision.py
+          python3 tools/databricks_job_provision.py --self-test
+      - name: Test version-range budget and mutation safeguards
+        run: |
+          python3 - <<'PY'
+          import sys
+          sys.path.insert(0, "research")
+          from operational_engine import select_range
+          def merge(v, i, u=0, d=0):
+              return dict(version=v, operation="MERGE", operationMetrics=dict(numTargetRowsInserted=str(i),numTargetRowsUpdated=str(u),numTargetRowsDeleted=str(d)))
+          assert select_range([merge(11, 5), merge(12, 6)], 10, 12, 10) == (11,5,"ROW_BUDGET")
+          assert select_range([merge(11, 5), merge(12, 0, 1)], 10, 12) == (11,5,"RECONCILIATION_REQUIRED")
+          assert select_range([merge(12, 5)], 10, 12) == (10,0,"HISTORY_GAP")
+          assert select_range([merge(11, 5)], 10, 11) == (11,5,"READY")
+          assert select_range([], 10, 10) == (10,0,"UNCHANGED")
+          print("Incremental ingestion tests PASS")
+          PY
+      - name: Provision without starting compute
+        env:
+          DATABRICKS_PRIMARY_HOST: ${{ secrets.DATABRICKS_PRIMARY_HOST }}
+          DATABRICKS_PRIMARY_JOBS_TOKEN: ${{ secrets.DATABRICKS_PRIMARY_JOBS_TOKEN }}
+        run: python3 tools/databricks_job_provision.py
