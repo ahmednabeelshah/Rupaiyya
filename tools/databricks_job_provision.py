@@ -5,7 +5,7 @@ import re
 import sys
 from urllib.error import HTTPError
 from urllib.request import Request
-from databricks_jobs_preflight import Jobs, TARGET, TASK, target_jobs, assess
+from databricks_jobs_preflight import Jobs, TARGET, TASK, target_jobs, assess, classify_denial, scope_details
 
 # Pin the research notebook to its immutable, reviewed commit. Never run
 # arbitrary repository code from a moving branch.
@@ -66,8 +66,22 @@ def create_once(api, config):
             result = json.loads(response.read(1024 * 1024))
     except HTTPError as exc:
         code = exc.code
-        exc.close()
-        raise RuntimeError("Job creation API HTTP " + str(code)) from None
+        try:
+            body = exc.read(32768).decode("utf-8", errors="replace")
+            reason = classify_denial(body)
+            details = scope_details(body, exc.headers.get("WWW-Authenticate", "")) if reason == "token_scope_restriction" else ""
+            # Fixed labels only: never publish response content in public logs.
+            lower = body.lower()
+            flags = [label for label, terms in (
+                ("git_source", ("git source", "git_source", "git credential")),
+                ("serverless", ("serverless",)),
+                ("job_creation", ("create job", "job creation", "jobs/create")),
+                ("entitlement", ("entitlement",)),
+                ("write_permission", ("write permission", "write access", "read-only")),
+            ) if any(term in lower for term in terms)]
+        finally:
+            exc.close()
+        raise RuntimeError("Job creation API HTTP " + str(code) + "; diagnostic=" + reason + details + "; flags=" + (",".join(flags) or "none")) from None
     job_id = result.get("job_id")
     if type(job_id) is not int or job_id <= 0:
         raise RuntimeError("Invalid creation response; discover before retry")
