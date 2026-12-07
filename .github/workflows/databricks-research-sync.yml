@@ -1,0 +1,33 @@
+name: Databricks research sync
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Plan (read only) or sync (copy to isolated inboxes)
+        required: true
+        default: plan
+        type: choice
+        options:
+          - plan
+          - sync
+permissions:
+  contents: read
+concurrency:
+  group: databricks-research-sync
+  cancel-in-progress: false
+jobs:
+  exchange:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate syntax
+        run: python3 -m py_compile tools/databricks_research_sync.py
+      - name: Exchange research artifacts
+        env:
+          DATABRICKS_PRIMARY_HOST: ${{ secrets.DATABRICKS_PRIMARY_HOST }}
+          DATABRICKS_PRIMARY_TOKEN: ${{ secrets.DATABRICKS_PRIMARY_TOKEN }}
+          DATABRICKS_SECONDARY_HOST: ${{ secrets.DATABRICKS_SECONDARY_HOST }}
+          DATABRICKS_SECONDARY_TOKEN: ${{ secrets.DATABRICKS_SECONDARY_TOKEN }}
+          SYNC_MODE: ${{ inputs.mode }}
+        run: python3 tools/databricks_research_sync.py --mode "$SYNC_MODE"
