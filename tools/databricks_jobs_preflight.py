@@ -37,6 +37,24 @@ def classify_denial(body):
     return "unclassified_denial"
 
 
+def scope_details(body, challenge=""):
+    # Emit only fixed vocabulary from permission diagnostics. Never emit
+    # arbitrary API text, headers, token values or workspace identifiers.
+    s = (body + " " + challenge).lower()
+    vocabulary = ("jobs:read", "jobs:write", "jobs.read", "jobs.write",
+                  "jobs-read", "jobs-write", "jobs", "files:read",
+                  "files:write", "files", "workspace", "workflows",
+                  "all-apis", "read", "write")
+    def words(value):
+        return ",".join(x for x in vocabulary if re.search(
+            r"(?<![a-z0-9_.:-])" + re.escape(x) + r"(?![a-z0-9_.:-])", value)) or "not_disclosed"
+    required = re.findall(r"(?:required|expected|missing|requires)(?:\s+\w+){0,3}\s+scopes?\s*[:=]?\s*([^;\n]{0,120})", s)
+    granted = re.findall(r"(?:provided|granted|actual|current|token)(?:\s+\w+){0,3}\s+scopes?\s*[:=]?\s*([^;\n]{0,120})", s)
+    return ("; scope_terms=" + words(s) +
+            "; required_scope_terms=" + words(" ".join(required)) +
+            "; granted_scope_terms=" + words(" ".join(granted)))
+
+
 class Jobs:
     def __init__(self):
         self.host = os.environ.get("DATABRICKS_PRIMARY_HOST", "").strip().rstrip("/")
@@ -63,7 +81,10 @@ class Jobs:
             except HTTPError as exc:
                 code = exc.code
                 try:
-                    reason = classify_denial(exc.read(32768).decode("utf-8", errors="replace")) if code in (401, 403) else "request_failed"
+                    body = exc.read(32768).decode("utf-8", errors="replace") if code in (401, 403) else ""
+                    reason = classify_denial(body) if code in (401, 403) else "request_failed"
+                    if reason == "token_scope_restriction":
+                        reason += scope_details(body, exc.headers.get("WWW-Authenticate", ""))
                 finally:
                     exc.close()
                 if code not in (429, 500, 502, 503, 504) or attempt == 2:
@@ -141,6 +162,8 @@ def self_test():
     assert classify_denial("Missing required scope jobs") == "token_scope_restriction"
     assert classify_denial("API not supported in Free Edition") == "workspace_feature_restriction"
     assert classify_denial("Unknown response") == "unclassified_denial"
+    assert "jobs" in scope_details("Required scope: jobs; Provided scopes: files")
+    assert "private-secret-value" not in scope_details("Required scope: private-secret-value")
     class Fake:
         def get(self, endpoint, **params):
             assert endpoint == "list"
