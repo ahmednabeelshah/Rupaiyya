@@ -19,6 +19,24 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def classify_denial(body):
+    # Only fixed diagnostic labels are logged; never print the server body.
+    s = body.lower()
+    if "invalid access to org" in s or "workspace mismatch" in s:
+        return "token_workspace_mismatch"
+    if "scope" in s:
+        return "token_scope_restriction"
+    if any(x in s for x in ("free edition", "free tier", "not supported", "not available", "feature disabled", "not enabled")):
+        return "workspace_feature_restriction"
+    if "ip access" in s or "ip address" in s or "allowlist" in s:
+        return "network_access_restriction"
+    if "expired" in s or "invalid token" in s or "invalid access token" in s:
+        return "token_invalid_or_expired"
+    if "permission" in s or "not authorized" in s or "forbidden" in s:
+        return "permission_denied_unspecified"
+    return "unclassified_denial"
+
+
 class Jobs:
     def __init__(self):
         self.host = os.environ.get("DATABRICKS_PRIMARY_HOST", "").strip().rstrip("/")
@@ -44,9 +62,12 @@ class Jobs:
                     return result
             except HTTPError as exc:
                 code = exc.code
-                exc.close()
+                try:
+                    reason = classify_denial(exc.read(32768).decode("utf-8", errors="replace")) if code in (401, 403) else "request_failed"
+                finally:
+                    exc.close()
                 if code not in (429, 500, 502, 503, 504) or attempt == 2:
-                    raise RuntimeError("Jobs API HTTP " + str(code) + " at " + endpoint) from None
+                    raise RuntimeError("Jobs API HTTP " + str(code) + " at " + endpoint + "; diagnostic=" + reason) from None
             except (URLError, TimeoutError, OSError):
                 if attempt == 2:
                     raise RuntimeError("Jobs API transport failure") from None
@@ -116,6 +137,10 @@ def preflight(api):
 
 
 def self_test():
+    assert classify_denial("Invalid access to Org: 123") == "token_workspace_mismatch"
+    assert classify_denial("Missing required scope jobs") == "token_scope_restriction"
+    assert classify_denial("API not supported in Free Edition") == "workspace_feature_restriction"
+    assert classify_denial("Unknown response") == "unclassified_denial"
     class Fake:
         def get(self, endpoint, **params):
             assert endpoint == "list"
