@@ -26,7 +26,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Validate syntax
-        run: python3 -m py_compile tools/databricks_research_sync.py
+        run: |
+          python3 -m py_compile tools/databricks_research_sync.py tools/databricks_research_catalog.py
+          python3 tools/databricks_research_catalog.py --self-test
       - name: Exchange research artifacts
         env:
           DATABRICKS_PRIMARY_HOST: ${{ secrets.DATABRICKS_PRIMARY_HOST }}
@@ -34,4 +36,8 @@ jobs:
           DATABRICKS_SECONDARY_HOST: ${{ secrets.DATABRICKS_SECONDARY_HOST }}
           DATABRICKS_SECONDARY_TOKEN: ${{ secrets.DATABRICKS_SECONDARY_TOKEN }}
           SYNC_MODE: ${{ github.event_name == 'schedule' && 'sync' || inputs.mode }}
-        run: python3 tools/databricks_research_sync.py --mode "$SYNC_MODE"
+        run: |
+          python3 tools/databricks_research_sync.py --mode "$SYNC_MODE"
+          if [ "$SYNC_MODE" = sync ]; then
+            python3 tools/databricks_research_catalog.py
+          fi
