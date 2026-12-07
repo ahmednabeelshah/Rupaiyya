@@ -1,0 +1,29 @@
+name: Bitget lineage check
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - tools/databricks_bitget_lineage.py
+      - .github/workflows/bitget-lineage-check.yml
+permissions:
+  contents: read
+concurrency:
+  group: bitget-lineage-check
+  cancel-in-progress: false
+jobs:
+  check:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test identity safeguards
+        run: python3 tools/databricks_bitget_lineage.py --self-test
+      - name: Verify source identity and prepare anchor
+        env:
+          DATABRICKS_PRIMARY_HOST: ${{ secrets.DATABRICKS_PRIMARY_HOST }}
+          DATABRICKS_PRIMARY_TOKEN: ${{ secrets.DATABRICKS_PRIMARY_TOKEN }}
+          DATABRICKS_SECONDARY_HOST: ${{ secrets.DATABRICKS_SECONDARY_HOST }}
+          DATABRICKS_SECONDARY_TOKEN: ${{ secrets.DATABRICKS_SECONDARY_TOKEN }}
+        run: python3 tools/databricks_bitget_lineage.py
