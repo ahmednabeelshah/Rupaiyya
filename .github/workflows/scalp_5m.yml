@@ -72,6 +72,16 @@ jobs:
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
         run: python okx_taker_flow_probe.py
 
+      - name: Execute five-minute scanner (diagnostic unless explicitly enabled)
+        env:
+          SUPABASE_URL: https://tzdttlynhakorlvremwt.supabase.co
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SCALP_5M_LIVE: ${{ vars.SCALP_5M_LIVE }}
+        run: python scanner_5m.py
+
       - name: Monthly Keep-Alive Commit
         if: always()
         run: |
