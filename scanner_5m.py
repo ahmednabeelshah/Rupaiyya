@@ -45,26 +45,15 @@ DEFAULT_PARAMS = {
 }
 
 def _load_paused_symbols() -> set:
-    paused = set()
-    sb_url = (os.environ.get("SUPABASE_URL") or "").strip().rstrip("/")
-    sb_key = (os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or os.environ.get("SUPABASE_SECRET_KEY") or "").strip()
-    if sb_url and sb_key:
-        try:
-            hdrs = {"apikey": sb_key, "Accept": "application/json"}
-            if not sb_key.startswith("sb_secret_"):
-                hdrs["Authorization"] = f"Bearer {sb_key}"
-            r = requests.get(f"{sb_url}/rest/v1/rupaiyya_documents?collection=eq.app_state&document_id=eq.weekly_ai_committee&select=payload", headers=hdrs, timeout=8)
-            if r.status_code == 200 and r.json():
-                ov = (r.json()[0].get("payload") or {}).get("overrides") or {}
-                paused.update(str(s).upper() for s in (ov.get("pause_symbols") or []))
-        except Exception:
-            pass
-    try:
-        pjson = json.loads(sbdocs.read("app_state", "pulse").get("json") or "{}")
-        paused.update(str(s).upper() for s in (pjson.get("paused_symbols") or []))
-    except Exception:
-        pass
-    return paused
+    # Read authoritative controls. Backend errors must not silently unpause a symbol.
+    committee = sbdocs.read("app_state", "weekly_ai_committee")
+    overrides = committee.get("overrides") or {}
+    pulse = json.loads(sbdocs.read("app_state", "pulse").get("json") or "{}")
+    paused = (overrides.get("pause_symbols") or []) + (pulse.get("paused_symbols") or [])
+    if any(not isinstance(sym, str) for sym in paused):
+        raise ValueError("Invalid pause controls")
+    return {sym.upper() for sym in paused}
+
 
 def load_promoted_params():
     cfg = DEFAULT_PARAMS.copy()
