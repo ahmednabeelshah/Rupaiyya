@@ -45,26 +45,15 @@ DEFAULT_PARAMS = {
 }
 
 def _load_paused_symbols() -> set:
-    paused = set()
-    sb_url = (os.environ.get("SUPABASE_URL") or "").strip().rstrip("/")
-    sb_key = (os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or os.environ.get("SUPABASE_SECRET_KEY") or "").strip()
-    if sb_url and sb_key:
-        try:
-            hdrs = {"apikey": sb_key, "Accept": "application/json"}
-            if not sb_key.startswith("sb_secret_"):
-                hdrs["Authorization"] = f"Bearer {sb_key}"
-            r = requests.get(f"{sb_url}/rest/v1/rupaiyya_documents?collection=eq.app_state&document_id=eq.weekly_ai_committee&select=payload", headers=hdrs, timeout=8)
-            if r.status_code == 200 and r.json():
-                ov = (r.json()[0].get("payload") or {}).get("overrides") or {}
-                paused.update(str(s).upper() for s in (ov.get("pause_symbols") or []))
-        except Exception:
-            pass
-    try:
-        pjson = json.loads(sbdocs.read("app_state", "pulse").get("json") or "{}")
-        paused.update(str(s).upper() for s in (pjson.get("paused_symbols") or []))
-    except Exception:
-        pass
-    return paused
+    # Read authoritative controls. Backend errors must not silently unpause a symbol.
+    committee = sbdocs.read("app_state", "weekly_ai_committee")
+    overrides = committee.get("overrides") or {}
+    pulse = json.loads(sbdocs.read("app_state", "pulse").get("json") or "{}")
+    paused = (overrides.get("pause_symbols") or []) + (pulse.get("paused_symbols") or [])
+    if any(not isinstance(sym, str) for sym in paused):
+        raise ValueError("Invalid pause controls")
+    return {sym.upper() for sym in paused}
+
 
 def load_promoted_params():
     cfg = DEFAULT_PARAMS.copy()
@@ -232,99 +221,176 @@ def manage_open_signals(tickers: dict):
         if not store.close_user_trades(sig_id, outcome, exit_px, realized_r, now):
             store.mark_pending(sig_id)
 
-# 3. Scan 5m Candles for New Setups
-def scan_5m_signals(params: dict):
-    bucket = int(time.time() // 300)
+# 3. Scan only the latest fully closed Binance five-minute bar.
+STEP_MS = 300_000
+PROXY_HEADERS = {"x-region": "ap-northeast-1"}
+
+
+def validate_params(params):
+    symbols = params["symbols"]
+    if not isinstance(symbols, list) or any(
+        not isinstance(x, str) or not x.endswith("USDT") or not x.isalnum()
+        or x != x.upper() for x in symbols
+    ):
+        raise ValueError("Invalid 5m symbol list")
+    if len(set(symbols)) != len(symbols):
+        raise ValueError("Duplicate 5m symbols")
+    keys = ("tbr_long_min", "tbr_short_max", "vol_z_min", "sl_pct",
+            "tp1_pct", "tp2_pct", "ttl_seconds")
+    for k in keys:
+        if isinstance(params[k], bool) or not isinstance(params[k], (int, float)) or not math.isfinite(params[k]):
+            raise ValueError("Invalid 5m parameter: " + k)
+    if not (0 <= params["tbr_short_max"] < params["tbr_long_min"] <= 1
+            and params["vol_z_min"] >= 0
+            and 0 < params["sl_pct"] < 1
+            and 0 < params["tp1_pct"] <= params["tp2_pct"] < 1
+            and 0 < params["ttl_seconds"] <= 86400):
+        raise ValueError("Invalid 5m parameter ranges")
+
+
+def closed_window(raw, now_ms):
+    """Require 24 contiguous, finalized bars; do not blindly drop the last row."""
+    if not isinstance(raw, list) or len(raw) < 24:
+        return None
+    try:
+        expected = (now_ms // STEP_MS - 1) * STEP_MS
+        rows = [k for k in raw if int(k[0]) + STEP_MS <= now_ms]
+        rows = rows[-24:]
+        if len(rows) != 24 or [int(k[0]) for k in rows] != [
+            expected - (23-i)*STEP_MS for i in range(24)
+        ]:
+            return None
+        for k in rows:
+            close, volume, taker = map(float, (k[4], k[5], k[9]))
+            if not all(map(math.isfinite, (close, volume, taker))) or close <= 0 or not 0 <= taker <= volume:
+                return None
+            if int(k[6]) != int(k[0]) + STEP_MS - 1:
+                return None
+        return rows
+    except (TypeError, ValueError, IndexError, OverflowError, KeyError):
+        return None
+
+
+def scan_5m_signals(params: dict, publish=False, now_ms=None):
+    validate_params(params)
+    now_ms = int(time.time()*1000) if now_ms is None else now_ms
+    bucket = now_ms // STEP_MS
+    stats = dict(mode="LIVE" if publish else "DIAGNOSTIC", configured=len(params["symbols"]),
+                 scanned=0, request_failed=0, invalid_or_stale=0, duplicate=0,
+                 rejected_volume=0, rejected_taker_ratio=0, invalid_levels=0,
+                 qualified=0, signal_writes=0, verified_writes=0)
     for sym in params["symbols"]:
         sig_id = f"{sym}_{bucket}"
         if store.exists(sig_id):
+            stats["duplicate"] += 1
             continue
-
-        r = requests.get(f"{BINANCE_FAPI}/fapi/v1/klines", params={"symbol": sym, "interval": "5m", "limit": 25}, timeout=8)
-        if r.status_code != 200:
-            print("Candle request failed",sym,r.status_code)
+        try:
+            r = requests.get(f"{BINANCE_FAPI}/fapi/v1/klines",
+                             params={"symbol": sym, "interval": "5m", "limit": 25},
+                             headers=PROXY_HEADERS, timeout=8)
+            if r.status_code != 200:
+                stats["request_failed"] += 1
+                continue
+            closed = closed_window(r.json(), now_ms)
+        except (requests.RequestException, ValueError):
+            stats["request_failed"] += 1
             continue
-        klines = r.json()
-        if len(klines) < 21:
+        if closed is None:
+            stats["invalid_or_stale"] += 1
             continue
-
-        closed = klines[:-1]
+        stats["scanned"] += 1
         last = closed[-1]
         vols = [float(k[5]) for k in closed[:-1]]
         mean_v = sum(vols) / len(vols)
-        std_v = math.sqrt(sum((v - mean_v) ** 2 for v in vols) / len(vols)) or 1.0
-
-        last_close = float(last[4])
-        last_vol = float(last[5])
-        taker_buy_vol = float(last[9])
+        std_v = math.sqrt(sum((v-mean_v)**2 for v in vols)/len(vols)) or 1.0
+        last_close, last_vol, taker_buy_vol = map(float, (last[4], last[5], last[9]))
         tbr = taker_buy_vol / last_vol if last_vol > 0 else 0.5
-        vol_z = (last_vol - mean_v) / std_v
-
-        side = None
-        if vol_z >= params["vol_z_min"] and tbr >= params["tbr_long_min"]:
-            side = "LONG"
-        elif vol_z >= params["vol_z_min"] and tbr <= params["tbr_short_max"]:
-            side = "SHORT"
-
-        if not side:
+        vol_z = (last_vol-mean_v)/std_v
+        if vol_z < params["vol_z_min"]:
+            stats["rejected_volume"] += 1
             continue
+        if tbr >= params["tbr_long_min"]:
+            side = "LONG"
+        elif tbr <= params["tbr_short_max"]:
+            side = "SHORT"
+        else:
+            stats["rejected_taker_ratio"] += 1
+            continue
+        direction = 1 if side == "LONG" else -1
+        sl = round(last_close*(1-direction*params["sl_pct"]), 6)
+        tp1 = round(last_close*(1+direction*params["tp1_pct"]), 6)
+        tp2 = round(last_close*(1+direction*params["tp2_pct"]), 6)
+        if not (0 < sl < last_close < tp1 <= tp2 if side == "LONG" else
+                0 < tp2 <= tp1 < last_close < sl):
+            stats["invalid_levels"] += 1
+            continue
+        stats["qualified"] += 1
+        if not publish:
+            continue
+        # No delayed/stale publication if the scan crossed the next bar boundary.
+        if int(time.time()*1000)//STEP_MS != bucket:
+            raise RuntimeError("5m scan exceeded closed-bar publication window")
+        created = datetime.now(timezone.utc)
+        payload = {
+            "signal_id": sig_id, "symbol": sym, "base": sym[:-4], "quote": "USDT",
+            "side": side, "market_type": "FUTURES", "exchange": "BINANCE",
+            "timeframe": "5m", "entry": last_close, "entry_price": last_close,
+            "sl": sl, "active_sl": sl, "stop_loss": sl,
+            "tp1": tp1, "tp1_price": tp1, "tp2": tp2, "tp2_price": tp2,
+            "tp1_hit": False, "tbr": round(tbr,4), "vol_z": round(vol_z,2),
+            "global_status": "OPEN", "ttl_seconds": params["ttl_seconds"],
+            "created_at": created, "expires_at": datetime.fromtimestamp(
+                created.timestamp()+params["ttl_seconds"], timezone.utc),
+            "signal_bar_open_ms": int(last[0]),
+        }
+        store.write_signal(sig_id, payload, merge=True)
+        stats["signal_writes"] += 1
+        stored = store.sb.read("signals", sig_id)
+        if stored.get("signal_id") != sig_id or stored.get("global_status") != "OPEN":
+            raise RuntimeError("5m signal readback failed")
+        stats["verified_writes"] += 1
+        push_fcm_signal(sig_id,sym,side,last_close,sl,tp1,tp2,int(params["ttl_seconds"]))
+        send_telegram(f"⚡ <b>{side} {sym}</b> (5m)\nEntry: <code>{last_close}</code>\nSL: <code>{sl}</code> | TP1: <code>{tp1}</code> | TP2: <code>{tp2}</code>")
+    print("SCANNER_5M_RESULT", json.dumps(stats, sort_keys=True), flush=True)
+    return stats
 
-        sl_pct, tp1_pct, tp2_pct = params["sl_pct"], params["tp1_pct"], params["tp2_pct"]
-        sl = round(last_close * (1 - sl_pct if side == "LONG" else 1 + sl_pct), 6)
-        tp1 = round(last_close * (1 + tp1_pct if side == "LONG" else 1 - tp1_pct), 6)
-        tp2 = round(last_close * (1 + tp2_pct if side == "LONG" else 1 - tp2_pct), 6)
-
-        store.write_signal(sig_id, {
-            "signal_id": sig_id,
-            "symbol": sym,
-            "base": sym.replace("USDT", ""),
-            "quote": "USDT",
-            "side": side,
-            "market_type": "FUTURES",
-            "entry": last_close,
-            "entry_price": last_close,
-            "sl": sl,
-            "active_sl": sl,
-            "stop_loss": sl,
-            "tp1": tp1,
-            "tp1_price": tp1,
-            "tp2": tp2,
-            "tp2_price": tp2,
-            "tp1_hit": False,
-            "tbr": round(tbr, 4),
-            "vol_z": round(vol_z, 2),
-            "global_status": "OPEN",
-            "ttl_seconds": params["ttl_seconds"],
-            "created_at": datetime.now(timezone.utc),
-        }, merge=True)
-
-        push_fcm_signal(sig_id, sym, side, last_close, sl, tp1, tp2, int(params["ttl_seconds"]))
-        send_telegram(f"⚡ <b>{side} {sym}</b> (5m)\nEntry: <code>{last_close}</code>\nSL: <code>{sl}</code> | TP1: <code>{tp1}</code> | TP2: <code>{tp2}</code>\nTBR: {tbr:.2f} | VolZ: {vol_z:.1f}")
 
 def main():
     global store
-    store=SignalStore(init_firebase())
-    health=lambda **fields: store.write_app_state("scanner_health",fields,merge=True)
-    now=int(time.time())
+    live = os.environ.get("SCALP_5M_LIVE", "").strip().lower() == "true"
+    # Do not initialize Firestore in diagnostic mode; health is Supabase-only.
+    store = SignalStore(init_firebase() if live else None)
+    health = lambda **fields: store.write_app_state("scanner_5m_health", fields, merge=False)
+    now = int(time.time())
     try:
-        r=requests.get(f"{BINANCE_FAPI}/fapi/v1/ticker/24hr",timeout=10)
-        tickers=r.json() if r.status_code==200 else []
-        if not isinstance(tickers,list) or not tickers:
-            status="GEOBLOCKED" if r.status_code==451 else "UNAVAILABLE"
-            health(status=status,http_status=r.status_code,last_attempt_at=now,source="BINANCE")
-            print("Scanner paused; original market data unavailable",r.status_code)
-            return
-        prices={t["symbol"]:float(t["lastPrice"]) for t in tickers if "symbol" in t and "lastPrice" in t}
-        if not prices:
-            health(status="UNAVAILABLE",last_attempt_at=now,source="BINANCE")
-            return
-        manage_open_signals(prices)
-        push_open_price_updates(prices)
-        scan_5m_signals(load_promoted_params())
-        health(status="SCANNER_RAN",last_attempt_at=now,last_success_at=int(time.time()),source="BINANCE",ticker_count=len(prices))
+        params = load_promoted_params()
+        validate_params(params)
+        if live:
+            r = requests.get(f"{BINANCE_FAPI}/fapi/v1/ticker/24hr", headers=PROXY_HEADERS, timeout=10)
+            r.raise_for_status()
+            prices = {t["symbol"]:float(t["lastPrice"]) for t in r.json() if "symbol" in t and "lastPrice" in t}
+            if not prices:
+                raise RuntimeError("Binance price feed unavailable")
+            manage_open_signals(prices)
+            push_open_price_updates(prices)
+        stats = scan_5m_signals(params, publish=live)
+        status = ("NO_ELIGIBLE_SYMBOLS" if stats["configured"] == 0 else
+                  "NO_VALID_DATA" if stats["scanned"] == 0 and stats["duplicate"] == 0 else
+                  "PARTIAL_DATA" if stats["request_failed"] or stats["invalid_or_stale"] else
+                  "LIVE_SCAN_COMPLETE" if live else "DIAGNOSTIC_COMPLETE")
+        health(status=status, last_attempt_at=now, completed_at=int(time.time()), source="BINANCE", **stats)
+        if status in ("NO_VALID_DATA", "PARTIAL_DATA"):
+            raise RuntimeError(status)
     except Exception as e:
-        try: health(status="ERROR",last_attempt_at=now,error_type=type(e).__name__,source="BINANCE")
-        except Exception as hx: print("HEALTH_WRITE_FAILED",type(hx).__name__,flush=True)
+        print("SCANNER_5M_ERROR", type(e).__name__, flush=True)
+        # Preserve diagnostic counts when available, but never claim a successful tick.
+        try:
+            health(status="ERROR", last_attempt_at=now, source="BINANCE",
+                   error_type=type(e).__name__, **locals().get("stats", {}))
+        except Exception as hx:
+            print("HEALTH_WRITE_FAILED", type(hx).__name__, flush=True)
         raise
 
-if __name__=="__main__": main()
+
+if __name__ == "__main__":
+    main()

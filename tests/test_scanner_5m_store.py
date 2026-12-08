@@ -6,6 +6,7 @@ import datetime
 import os
 import sys
 import unittest
+from unittest.mock import patch, Mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import scanner_5m  # noqa: E402  (importable without firebase_admin by design)
@@ -209,6 +210,77 @@ class TestLifecycle(Base):
         with self.assertRaises(RuntimeError):
             scanner_5m.manage_open_signals({"BTCUSDT": 99.0})
         self.assertEqual(self.fs.docs, {})
+
+
+class TestScannerDiagnostics(Base):
+    NOW = 1800000120000
+
+    def candles(self, taker=80.0, last_volume=100.0):
+        latest = (self.NOW // 300000 - 1) * 300000
+        rows = []
+        for i in range(24):
+            ts = latest - (23-i)*300000
+            vol = last_volume if i == 23 else 10.0
+            buy = taker if i == 23 else 5.0
+            rows.append([ts,100,101,99,100,vol,ts+299999,0,0,buy])
+        return rows
+
+    def run_scan(self, rows, publish=False, http=200):
+        response = Mock(status_code=http)
+        response.json.return_value = rows
+        params = {**scanner_5m.DEFAULT_PARAMS, "symbols": ["BTCUSDT"]}
+        with patch.object(scanner_5m.requests, "get", return_value=response), \
+             patch.object(scanner_5m.time, "time", return_value=self.NOW/1000), \
+             patch.object(scanner_5m, "push_fcm_signal") as fcm, \
+             patch.object(scanner_5m, "send_telegram") as telegram:
+            result = scanner_5m.scan_5m_signals(params, publish=publish, now_ms=self.NOW)
+        return result, fcm.call_count, telegram.call_count
+
+    def test_qualified_diagnostic_never_publishes(self):
+        result, fcm, telegram = self.run_scan(self.candles())
+        self.assertEqual(result["scanned"], 1)
+        self.assertEqual(result["qualified"], 1)
+        self.assertEqual(result["signal_writes"], 0)
+        self.assertEqual(self.sb.docs, {})
+        self.assertEqual((fcm, telegram), (0, 0))
+
+    def test_live_publishes_and_reads_back_once(self):
+        result, fcm, telegram = self.run_scan(self.candles(), publish=True)
+        self.assertEqual(result["verified_writes"], 1)
+        self.assertEqual((fcm, telegram), (1, 1))
+        doc = self.sb.docs[("signals", "BTCUSDT_"+str(self.NOW//300000))]
+        self.assertEqual(doc["exchange"], "BINANCE")
+        self.assertEqual(doc["timeframe"], "5m")
+        self.assertEqual(doc["global_status"], "OPEN")
+        self.assertIn("expires_at", doc)
+        result, fcm, telegram = self.run_scan(self.candles(), publish=True)
+        self.assertEqual(result["duplicate"], 1)
+        self.assertEqual((fcm, telegram), (0, 0))
+
+    def test_stale_gap_and_bad_taker_rejected(self):
+        rows = self.candles()
+        self.assertEqual(self.run_scan(rows[:-1])[0]["invalid_or_stale"], 1)
+        rows[7][0] += 1
+        self.assertEqual(self.run_scan(rows)[0]["invalid_or_stale"], 1)
+        self.assertEqual(self.run_scan(self.candles(taker=101))[0]["invalid_or_stale"], 1)
+
+    def test_neutral_ratio_and_low_volume(self):
+        self.assertEqual(self.run_scan(self.candles(taker=50))[0]["rejected_taker_ratio"], 1)
+        self.assertEqual(self.run_scan(self.candles(taker=5,last_volume=10))[0]["rejected_volume"], 1)
+
+    def test_http_failure_counted(self):
+        self.assertEqual(self.run_scan([], http=451)[0]["request_failed"], 1)
+
+    def test_current_unclosed_candle_ignored(self):
+        rows = self.candles()
+        ts = rows[-1][0]+300000
+        rows.append([ts,100,101,99,100,1000,ts+299999,0,0,1000])
+        self.assertEqual(self.run_scan(rows)[0]["qualified"], 1)
+
+    def test_pause_controls_fail_closed(self):
+        with patch.object(scanner_5m.sbdocs, "read", side_effect=RuntimeError("offline")):
+            with self.assertRaises(RuntimeError):
+                scanner_5m._load_paused_symbols()
 
 
 if __name__ == "__main__":
