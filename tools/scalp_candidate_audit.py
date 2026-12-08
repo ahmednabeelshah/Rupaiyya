@@ -62,15 +62,94 @@ def summary(data):
             "examples_not_ranked":samples}
 
 
+def candidate_key(x):
+    return tuple(x[k] for k in ("tag", "native_id", "family", "side", "hold"))
+
+
+def exact_index(data):
+    index = {}
+    for x in data:
+        key = candidate_key(x)
+        if key in index:
+            raise ValueError("Duplicate candidate identity")
+        index[key] = x
+    return index
+
+
+def cohort(shortlist, audit, registry):
+    # Historical screen only: freeze a venue/market/setup-specific research cohort.
+    # Freshness means the last archived bar is close to the historical cutoff,
+    # NOT a live exchange identity verification or independent validation.
+    a,b,c = map(exact_index,(shortlist,audit,registry))
+    if set(a)!=set(b) or set(a)!=set(c):
+        raise ValueError("Candidate identity mismatch across research artifacts")
+    cutoff = 1796623200000
+    fresh_after = cutoff - 7*86400000
+    f = collections.Counter()
+    market_types = collections.Counter()
+    family = collections.Counter()
+    selected = []
+    for key in sorted(a):
+        tag,native,method,side,hold=key
+        if not tag.startswith("5m_"):
+            continue
+        x,y,z=a[key],b[key],c[key]
+        f["total"] += 1
+        market_types[tag] += 1
+        if z.get("eligible") is True:
+            f["registry_eligible"] += 1
+        if z.get("independent_verified") is True:
+            f["independent_verified"] += 1
+        if z.get("identity_verified") is True:
+            f["identity_verified"] += 1
+        if z.get("cost_verified") is True:
+            f["cost_verified"] += 1
+        if y.get("conditional_screen") is True:
+            f["conditional_screen"] += 1
+        last=x.get("last_ms")
+        if not isinstance(last,(int,float)) or not math.isfinite(last) or last < fresh_after or last > cutoff:
+            f["stale_or_outside_cutoff"] += 1
+            continue
+        f["archive_recent"] += 1
+        net,stress,n=y.get("net"),y.get("stress_net"),y.get("trades")
+        if not all(isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v) for v in (net,stress,n)):
+            f["unknown_metrics"] += 1
+            continue
+        if n<30 or net<=0 or stress<=0:
+            f["insufficient_or_negative_stress"] += 1
+            continue
+        f["retrospective_cohort"] += 1
+        family[method] += 1
+        selected.append({"tag":tag,"native_id":native,"family":method,"side":side,"hold":hold,
+                         "last_ms":last,"trades":n,"net_per_trade":round(net/n,8),
+                         "stress_per_trade":round(stress/n,8),
+                         "scanner_default_market":tag=="5m_binance_perpetual" and native in
+                         {"BTCUSDT","ETHUSDT","SOLUSDT","BNBUSDT","XRPUSDT","DOGEUSDT","AVAXUSDT","LINKUSDT","ADAUSDT","SUIUSDT"}})
+    selected.sort(key=lambda r:(r["tag"],r["native_id"],r["family"],r["side"],r["hold"]))
+    return {"identity_join_count":len(a),"counts":dict(f),"market_types":dict(market_types),
+            "cohort_families":dict(family),"default_scanner_matches":sum(r["scanner_default_market"] for r in selected),
+            "cohort_sha256":digest(json.dumps(selected,sort_keys=True,separators=(",",":"),allow_nan=False).encode()),
+            "cohort":selected,"deployment_authorized":False,
+            "limitations":["Historical selection reused","Freshness relative to archived cutoff only",
+                           "No verified current market identity, actual costs, or independent holdout",
+                           "30-trade minimum and 7-day freshness are provisional audit filters, not promotion criteria"]}
+
+
 def main():
     client=Client("SECONDARY")
     out={}
+    inputs=[]
     for path in FILES:
         # Exact allowlist; no user-supplied paths, no writes, no jobs API.
         print("AUDIT_READING", path, flush=True)
         raw=client.call("files",VOLUME+"/exports/"+path,method="GET",limit=LIMIT)
         data=json.loads(raw)
+        inputs.append(data)
         out[path]={"sha256":digest(raw),"bytes":len(raw),**summary(data)}
+    result=cohort(*inputs)
+    with open("scalp_research_cohort.json","w",encoding="utf-8") as f:
+        json.dump(result,f,indent=2,sort_keys=True,allow_nan=False)
+    print("COHORT_AUDIT_RESULT",json.dumps({k:v for k,v in result.items() if k!="cohort"},sort_keys=True),flush=True)
     print("CANDIDATE_AUDIT_RESULT",json.dumps({"status":"READ_ONLY_AUDIT","deployment_authorized":False,
         "artifacts":out},sort_keys=True,allow_nan=False),flush=True)
 
