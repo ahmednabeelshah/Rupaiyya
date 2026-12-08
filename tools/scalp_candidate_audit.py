@@ -9,7 +9,7 @@ FILES = (
     "engine_batch01_v1/candidate_audit.json",
     "engine_batch04_v1/strategy_registry.json",
 )
-LIMIT = 4 * 1024 * 1024
+LIMIT = 64 * 1024 * 1024  # same hard ceiling as the existing research sync client
 
 
 def rows(x):
@@ -67,6 +67,7 @@ def main():
     out={}
     for path in FILES:
         # Exact allowlist; no user-supplied paths, no writes, no jobs API.
+        print("AUDIT_READING", path, flush=True)
         raw=client.call("files",VOLUME+"/exports/"+path,method="GET",limit=LIMIT)
         data=json.loads(raw)
         out[path]={"sha256":digest(raw),"bytes":len(raw),**summary(data)}
