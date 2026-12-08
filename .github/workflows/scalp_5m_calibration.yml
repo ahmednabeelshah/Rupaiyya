@@ -1,0 +1,47 @@
+name: Five-minute historical calibration pilot
+on:
+  pull_request:
+    paths:
+      - research/scalp_5m_calibration.py
+      - .github/workflows/scalp_5m_calibration.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: scalp-5m-calibration-pilot
+  cancel-in-progress: false
+jobs:
+  historical-pilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m py_compile research/scalp_5m_calibration.py
+      - name: Check causal features and adverse-first simulation
+        run: |
+          python - <<'PY'
+          from research.scalp_5m_calibration import features, evaluate, metrics, STEP
+          rows=[(i*STEP,100,100.1,99.9,100,10,5) for i in range(30)]
+          rows[23]=(23*STEP,100,100.1,99.9,100,100,80)
+          rows[24]=(24*STEP,100,102,98,100,10,5)
+          f=features(rows)
+          assert f[0][0]==23 and f[0][1]>1.5 and f[0][2]==.8
+          t=evaluate(rows,f,1.5,.56)
+          assert len(t)==1 and abs(t[0][0]+.006)<1e-9
+          assert metrics(t,.004)['net'] < metrics(t,.002)['net']
+          changed=list(rows); changed[24]=(24*STEP,100,100,100,100,999,999)
+          assert features(changed)[0]==f[0]
+          print('CALIBRATION_SANITY_PASS')
+          PY
+      - name: Download verified historical archives and evaluate fixed splits
+        run: python research/scalp_5m_calibration.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scalp-5m-calibration-result
+          path: scalp_5m_calibration_result.json
+          retention-days: 7
+          if-no-files-found: warn
