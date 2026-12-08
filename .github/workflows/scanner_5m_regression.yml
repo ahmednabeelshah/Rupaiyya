@@ -1,0 +1,38 @@
+name: Five-minute scanner regression
+on:
+  pull_request:
+    paths:
+      - scanner_5m.py
+      - signal_store.py
+      - sbdocs.py
+      - tests/test_scanner_5m_store.py
+      - .github/workflows/scalp_5m.yml
+      - .github/workflows/scanner_5m_regression.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install requests==2.32.3 pyyaml==6.0.2
+      - run: python -m py_compile scanner_5m.py signal_store.py sbdocs.py
+      - run: python -m unittest tests.test_scanner_5m_store -v
+      - name: Verify scheduled workflow really invokes scanner
+        run: |
+          python - <<'PY'
+          import yaml
+          with open('.github/workflows/scalp_5m.yml') as f:
+              workflow=yaml.safe_load(f)
+          steps=workflow['jobs']['run-scanner']['steps']
+          matches=[s for s in steps if s.get('run')=='python scanner_5m.py']
+          assert len(matches)==1, 'scanner not called exactly once'
+          assert 'SUPABASE_SECRET_KEY' in matches[0]['env']
+          assert 'SCALP_5M_LIVE' in matches[0]['env']
+          print('WORKFLOW_WIRING_PASS')
+          PY
