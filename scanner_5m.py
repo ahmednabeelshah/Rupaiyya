@@ -275,6 +275,7 @@ def scan_5m_signals(params: dict, publish=False, now_ms=None):
     validate_params(params)
     now_ms = int(time.time()*1000) if now_ms is None else now_ms
     bucket = now_ms // STEP_MS
+    evidence = []
     stats = dict(mode="LIVE" if publish else "DIAGNOSTIC", configured=len(params["symbols"]),
                  scanned=0, request_failed=0, invalid_or_stale=0, duplicate=0,
                  rejected_volume=0, rejected_taker_ratio=0, invalid_levels=0,
@@ -306,7 +307,11 @@ def scan_5m_signals(params: dict, publish=False, now_ms=None):
         last_close, last_vol, taker_buy_vol = map(float, (last[4], last[5], last[9]))
         tbr = taker_buy_vol / last_vol if last_vol > 0 else 0.5
         vol_z = (last_vol-mean_v)/std_v
+        row = {"symbol": sym, "bar_open_ms": int(last[0]), "volume_z": round(vol_z, 6),
+               "taker_buy_ratio": round(tbr, 6), "close": last_close}
+        evidence.append(row)
         if vol_z < params["vol_z_min"]:
+            row["decision"] = "REJECT_VOLUME"
             stats["rejected_volume"] += 1
             continue
         if tbr >= params["tbr_long_min"]:
@@ -314,6 +319,7 @@ def scan_5m_signals(params: dict, publish=False, now_ms=None):
         elif tbr <= params["tbr_short_max"]:
             side = "SHORT"
         else:
+            row["decision"] = "REJECT_TAKER_RATIO"
             stats["rejected_taker_ratio"] += 1
             continue
         direction = 1 if side == "LONG" else -1
@@ -322,8 +328,10 @@ def scan_5m_signals(params: dict, publish=False, now_ms=None):
         tp2 = round(last_close*(1+direction*params["tp2_pct"]), 6)
         if not (0 < sl < last_close < tp1 <= tp2 if side == "LONG" else
                 0 < tp2 <= tp1 < last_close < sl):
+            row["decision"] = "INVALID_LEVELS"
             stats["invalid_levels"] += 1
             continue
+        row["decision"] = side
         stats["qualified"] += 1
         if not publish:
             continue
@@ -351,6 +359,8 @@ def scan_5m_signals(params: dict, publish=False, now_ms=None):
         stats["verified_writes"] += 1
         push_fcm_signal(sig_id,sym,side,last_close,sl,tp1,tp2,int(params["ttl_seconds"]))
         send_telegram(f"⚡ <b>{side} {sym}</b> (5m)\nEntry: <code>{last_close}</code>\nSL: <code>{sl}</code> | TP1: <code>{tp1}</code> | TP2: <code>{tp2}</code>")
+    # GitHub retains these per-bar observations; no trades or personal data in evidence.
+    print("SCANNER_5M_EVIDENCE", json.dumps({"bucket": bucket, "params": {k:v for k,v in params.items() if k in DEFAULT_PARAMS and k != "symbols"}, "markets": evidence}, sort_keys=True, allow_nan=False), flush=True)
     print("SCANNER_5M_RESULT", json.dumps(stats, sort_keys=True), flush=True)
     return stats
 
