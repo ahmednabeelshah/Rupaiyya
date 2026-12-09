@@ -1,9 +1,9 @@
 name: Institutional paper regression
 on:
   push:
-    branches: [dev/institutional-paper-v1]
+    branches: [dev/institutional-paper-v1, fix/paper-entry-guard]
   pull_request:
-    paths: ['institutional_paper*.py', 'tests/test_institutional_paper.py', 'supabase/functions/rupaiyya-vincent-paper/**', 'supabase/migrations/*institutional_paper.sql', '.github/workflows/institutional-paper*.yml']
+    paths: ['paper_trade_simulator.py', 'institutional_paper*.py', 'tests/test_institutional_paper.py', 'supabase/functions/rupaiyya-vincent-paper/**', 'supabase/migrations/*institutional_paper.sql', '.github/workflows/institutional-paper*.yml']
 permissions:
   contents: read
 jobs:
