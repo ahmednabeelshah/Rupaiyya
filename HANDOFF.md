@@ -15,3 +15,5 @@ The [MCP handoff](https://github.com/ahmednabeelshah/rupaiyya-mcp/blob/main/HAND
 ## Historical candle archive
 
 The separate [archive workflow](https://github.com/ahmednabeelshah/Rupaiyya/actions/runs/47489626264) verified native job 135834287349456 and launched run 386397777513151 on December 5. Current results are outside the approved Databricks job status surface. This establishes earlier scheduling only. Current archive completion and deduplication are unverified. The [Bitget anchor workflow](https://github.com/ahmednabeelshah/Rupaiyya/actions/runs/47897709308) verified lineage and saved version 126, reporting that capture had not started.
+
+A second [manual sync run 48321457975](https://github.com/ahmednabeelshah/Rupaiyya/actions/runs/48321457975) verified 80 new copies, bringing the cumulative total to **1,410 of 2,373**, with **963 remaining**. It published one more catalog snapshot and reported one incomplete snapshot.
