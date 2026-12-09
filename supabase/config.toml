@@ -3,3 +3,6 @@ verify_jwt = false
 
 [functions.rupaiyya-api]
 verify_jwt = false
+
+[functions.rupaiyya-vincent-paper]
+verify_jwt = false # Independent machine-only token hash checked in handler.

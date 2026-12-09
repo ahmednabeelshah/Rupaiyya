@@ -1,0 +1,23 @@
+name: Institutional paper regression
+on:
+  push:
+    branches: [dev/institutional-paper-v1]
+  pull_request:
+    paths: ['institutional_paper*.py', 'tests/test_institutional_paper.py', 'supabase/functions/rupaiyya-vincent-paper/**', 'supabase/migrations/*institutional_paper.sql', '.github/workflows/institutional-paper*.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m py_compile institutional_paper.py institutional_paper_worker.py
+      - run: python -m unittest discover -s tests -p test_institutional_paper.py -v
+      - run: python paper_trade_simulator.py --self-test
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - run: deno check supabase/functions/rupaiyya-vincent-paper/index.ts
