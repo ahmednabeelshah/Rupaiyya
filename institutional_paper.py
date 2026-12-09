@@ -35,7 +35,7 @@ def initial(now, capital=100000.0):
     if not number(capital) or capital <= 0:
         raise ValueError("capital")
     return dict(schema=1,mode="PAPER_ONLY",initial=capital,cash=capital,positions={},seen={},last=now,
-                fees=0.,funding=0.,gross_realized=0.,closed=0,wins=0,positive=0.,negative=0.,
+                fees=0.,slippage=0.,funding=0.,gross_realized=0.,closed=0,wins=0,positive=0.,negative=0.,
                 peak=capital,day=now//DAY,day_open=capital,halted=False,day_halt=False)
 
 def mid(q):
@@ -57,7 +57,7 @@ def metrics(s):
     return dict(mode="PAPER_ONLY",as_of=s["last"],initial_capital=s["initial"],cash=s["cash"],
                 equity=eq,net_pnl=eq-s["initial"],return_pct=100*(eq/s["initial"]-1),
                 unrealized_pnl=eq-s["cash"],gross_realized_pnl=s["gross_realized"],fees=s["fees"],
-                funding_pnl=s["funding"],gross_exposure=gross,free_collateral=eq-gross,
+                funding_pnl=s["funding"],execution_cost_vs_mid=s["slippage"],gross_exposure=gross,free_collateral=eq-gross,
                 drawdown_pct=100*max(0,1-eq/s["peak"]),daily_pnl=eq-s["day_open"],
                 positions=len(s["positions"]),closed=s["closed"],wins=s["wins"],
                 profit_factor=s["positive"]/s["negative"] if s["negative"] else None,
@@ -94,8 +94,9 @@ def step(old, signals, quotes, funding, now):
         price=fill(q,p["side"]==-1,qty)
         pnl=p["side"]*qty*(price-p["entry"]); fee=qty*price*FEE
         s["cash"]+=pnl-fee; s["gross_realized"]+=pnl; s["fees"]+=fee
+        slip=qty*abs(price-mid(q)); s["slippage"]+=slip
         p["net"]+=pnl-fee; p["qty"]-=qty
-        event("EXIT",symbol=sym,signal_id=p["signal_id"],strategy=p["strategy"],qty=qty,price=price,fee=fee,gross_pnl=pnl,reason=reason,quote_at=q["at"])
+        event("EXIT",symbol=sym,signal_id=p["signal_id"],strategy=p["strategy"],qty=qty,price=price,fee=fee,execution_cost_vs_mid=slip,gross_pnl=pnl,reason=reason,quote_at=q["at"])
         if p["qty"]<=1e-12:
             s["closed"]+=1; s["wins"]+=int(p["net"]>0)
             s["positive"]+=max(0,p["net"]); s["negative"]+=max(0,-p["net"])
@@ -150,11 +151,15 @@ def step(old, signals, quotes, funding, now):
     for a in candidates:
         sid=a["signal_id"]; sym=a["symbol"]
         if sid not in s["seen"]:
-            s["seen"][sid]=dict(observed=now,done=False)
+            s["seen"][sid]=dict(observed=now,done=False,plan=[a[k] for k in ("side","entry","sl","tp1","tp2","expires_at")])
             event("OBSERVED",signal_id=sid,symbol=sym)
             continue
         seen=s["seen"][sid]
         if seen["done"]:
+            continue
+        if seen["plan"]!=[a[k] for k in ("side","entry","sl","tp1","tp2","expires_at")]:
+            seen["done"]=True
+            event("REJECTED",signal_id=sid,symbol=sym,reason="PLAN_CHANGED")
             continue
         q=quotes.get(sym)
         if not fresh(q,now) or q["at"]<=seen["observed"] or not number(q.get("next_funding_at")) or q["next_funding_at"]<=now:
@@ -183,7 +188,12 @@ def step(old, signals, quotes, funding, now):
             event("REJECTED",signal_id=sid,symbol=sym,reason="IMPACT")
             continue
         fee=qty*price*FEE; s["cash"]-=fee; s["fees"]+=fee
+        slip=qty*abs(price-mid(q)); s["slippage"]+=slip
         s["positions"][sym]=dict(signal_id=sid,strategy=a["strategy_id"],side=d,qty=qty,entry=price,mark=mid(q),stop=a["sl"],tp1=a["tp1"],tp2=a["tp2"],tp1_hit=False,expires=a["expires_at"],opened=now,quote_at=q["at"],next_funding_at=q["next_funding_at"],net=-fee)
-        event("ENTRY",symbol=sym,signal_id=sid,strategy=a["strategy_id"],qty=qty,price=price,fee=fee,quote_at=q["at"])
+        event("ENTRY",symbol=sym,signal_id=sid,strategy=a["strategy_id"],qty=qty,price=price,fee=fee,execution_cost_vs_mid=slip,quote_at=q["at"])
+    eq=equity(s)
+    s["peak"]=max(s["peak"],eq)
+    s["halted"] |= eq<=s["peak"]*(1-MAX_DRAWDOWN)
+    s["day_halt"] |= eq<=s["day_open"]*(1-DAY_LOSS)
     s["last"]=now
     return s,events,metrics(s)
