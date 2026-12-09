@@ -1,7 +1,7 @@
 // Vincent integration: fixed, machine-only read endpoint. No user rows,
 // user-controlled queries, order routing or writes. Configure only in production.
 const reply=(status:number,body:unknown)=>new Response(JSON.stringify(body),{status,headers:{"Content-Type":"application/json","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
-const fields=["mode","as_of","initial_capital","cash","equity","net_pnl","return_pct","unrealized_pnl","gross_realized_pnl","fees","funding_pnl","gross_exposure","free_collateral","drawdown_pct","daily_pnl","positions","closed","wins","profit_factor","halted","daily_halt"];
+const fields=["mode","as_of","initial_capital","cash","equity","net_pnl","return_pct","unrealized_pnl","gross_realized_pnl","fees","funding_pnl","execution_cost_vs_mid","gross_exposure","free_collateral","drawdown_pct","daily_pnl","positions","closed","wins","profit_factor","halted","daily_halt"];
 const positionFields=["symbol","strategy","side","qty","entry","mark","stop","tp1","tp2","opened","expires"];
 const project="https://tzdttlynhakorlvremwt.supabase.co";
 const pick=(o:Record<string,unknown>,keys:string[])=>Object.fromEntries(keys.map(k=>[k,o[k]]));
