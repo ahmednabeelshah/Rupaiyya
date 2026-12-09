@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   paper:
-    if: github.ref == 'refs/heads/main' && vars.INSTITUTIONAL_PAPER_ENABLED == 'true'
+    if: github.ref == 'refs/heads/main' && vars.INSTITUTIONAL_PAPER_ENABLED != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
