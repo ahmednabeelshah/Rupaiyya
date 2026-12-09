@@ -1,0 +1,24 @@
+name: Institutional paper worker
+on:
+  schedule:
+    - cron: '3-58/5 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-institutional-paper-v1
+  cancel-in-progress: false
+jobs:
+  paper:
+    if: github.ref == 'refs/heads/main' && vars.INSTITUTIONAL_PAPER_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python institutional_paper_worker.py --commit
