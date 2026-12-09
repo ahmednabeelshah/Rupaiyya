@@ -107,6 +107,8 @@ def step(old, signals, quotes, funding, now):
         if not fresh(q,now) or q["at"]<=p["quote_at"] or sym not in funding or now-old["last"]>MAX_FUNDING_GAP:
             raise ValueError("missing fresh held quote or funding coverage")
         last=old["last"]
+        if not number(q.get("next_funding_at")) or q["next_funding_at"]<=now or (p["next_funding_at"]<=now and not any(f["at"]==p["next_funding_at"] for f in funding[sym])):
+            raise ValueError("funding settlement not reconciled")
         for f in funding[sym]:
             at,rate,mark=f["at"],f["rate"],f["mark"]
             if not all(number(x) for x in (at,rate,mark)) or not last<at<=now or mark<=0 or abs(rate)>.1:
@@ -117,7 +119,7 @@ def step(old, signals, quotes, funding, now):
             amount=-p["side"]*p["qty"]*mark*rate
             s["cash"]+=amount; s["funding"]+=amount; p["net"]+=amount
             event("FUNDING",symbol=sym,signal_id=p["signal_id"],funding_at=at,rate=rate,mark=mark,amount=amount)
-        p["mark"]=mid(q); p["quote_at"]=q["at"]
+        p["mark"]=mid(q); p["quote_at"]=q["at"]; p["next_funding_at"]=q["next_funding_at"]
     eq=equity(s)
     if s["day"]!=now//DAY:
         # First observed mark of the day; not a reconstructed midnight NAV.
@@ -155,7 +157,7 @@ def step(old, signals, quotes, funding, now):
         if seen["done"]:
             continue
         q=quotes.get(sym)
-        if not fresh(q,now) or q["at"]<=seen["observed"]:
+        if not fresh(q,now) or q["at"]<=seen["observed"] or not number(q.get("next_funding_at")) or q["next_funding_at"]<=now:
             continue
         seen["done"]=True
         d=1 if a["side"]=="LONG" else -1
@@ -181,7 +183,7 @@ def step(old, signals, quotes, funding, now):
             event("REJECTED",signal_id=sid,symbol=sym,reason="IMPACT")
             continue
         fee=qty*price*FEE; s["cash"]-=fee; s["fees"]+=fee
-        s["positions"][sym]=dict(signal_id=sid,strategy=a["strategy_id"],side=d,qty=qty,entry=price,mark=mid(q),stop=a["sl"],tp1=a["tp1"],tp2=a["tp2"],tp1_hit=False,expires=a["expires_at"],opened=now,quote_at=q["at"],net=-fee)
+        s["positions"][sym]=dict(signal_id=sid,strategy=a["strategy_id"],side=d,qty=qty,entry=price,mark=mid(q),stop=a["sl"],tp1=a["tp1"],tp2=a["tp2"],tp1_hit=False,expires=a["expires_at"],opened=now,quote_at=q["at"],next_funding_at=q["next_funding_at"],net=-fee)
         event("ENTRY",symbol=sym,signal_id=sid,strategy=a["strategy_id"],qty=qty,price=price,fee=fee,quote_at=q["at"])
     s["last"]=now
     return s,events,metrics(s)
