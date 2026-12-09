@@ -1,0 +1,51 @@
+name: Institutional paper live smoke
+on:
+  push:
+    branches: [dev/institutional-paper-v1]
+    paths: ['.github/workflows/institutional-paper-live-smoke.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-institutional-paper-v1
+  cancel-in-progress: false
+jobs:
+  smoke:
+    if: github.ref == 'refs/heads/dev/institutional-paper-v1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_institutional_paper.py -v
+      - name: Verify public venue data and initialize virtual book
+        run: |
+          python - <<'PY'
+          import institutional_paper_worker as w
+          import institutional_paper as e
+          t=int(w.market('/fapi/v1/time')['serverTime'])
+          b=w.market('/fapi/v1/ticker/bookTicker',symbol='BTCUSDT')
+          p=w.market('/fapi/v1/premiumIndex',symbol='BTCUSDT')
+          f=w.market('/fapi/v1/fundingRate',symbol='BTCUSDT',endTime=t,limit=3)
+          now=int(w.market('/fapi/v1/time')['serverTime'])
+          q=dict(bid=float(b['bidPrice']),ask=float(b['askPrice']),bid_qty=float(b['bidQty']),ask_qty=float(b['askQty']),at=int(b['time']),next_funding_at=int(p['nextFundingTime']))
+          assert e.fresh(q,now), 'stale/invalid live book'
+          assert q['next_funding_at']>now and abs(int(p['time'])-q['at'])<=e.MAX_AGE
+          assert len(f)==3 and all(x['symbol']=='BTCUSDT' and float(x['markPrice'])>0 and abs(float(x['fundingRate']))<=.1 and int(x['fundingTime'])<=t for x in f)
+          print('PUBLIC_MARKET_SMOKE_PASS')
+          store=w.PaperStore()
+          rows=store.request(w.BOOK,{'select':'revision,state','id':'eq.institutional-v1','limit':1})
+          if not rows:
+              w.tick(store,commit=True)
+          rows=store.request(w.BOOK,{'select':'revision,state','id':'eq.institutional-v1','limit':1})
+          assert len(rows)==1 and rows[0]['state']['mode']=='PAPER_ONLY'
+          assert rows[0]['state']['initial']==100000
+          print('VIRTUAL_BOOK_PERSISTED',rows[0]['revision'])
+          w.tick(store,commit=True)
+          print('LIVE_WORKER_TICK_PASS')
+          PY
