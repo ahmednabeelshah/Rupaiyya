@@ -1,0 +1,21 @@
+name: Paper cadence regression tests
+on:
+  push:
+    branches: ['dev/paper-cadence-recovery-20261210']
+  pull_request:
+    paths: ['institutional_paper_worker.py', 'institutional_paper.py', 'tests/test_institutional_paper.py', '.github/workflows/institutional-paper.yml', '.github/workflows/paper-cadence-tests.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m py_compile institutional_paper_worker.py institutional_paper.py
+      - run: python -m unittest discover -s tests -p test_institutional_paper.py -v
