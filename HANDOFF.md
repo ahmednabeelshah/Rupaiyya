@@ -26,3 +26,11 @@ A second [manual sync run 48321457975](https://github.com/ahmednabeelshah/Rupaiy
 Independent executor reads confirmed the previous 559,624-row durable total and immutable 80-batch plan (4 complete, 76 OKX pending). No fresh resume authorization was available in this execution context; resume without duplicating the completed batches. Owner reports manual work complete; the historical source permissions require a fresh live preflight because the prior checkpoint is frozen. No new Databricks run was submitted. The original forward checkpoint/result still return HTTP 404; this does not prove terminal run state.
 
 Read-only Supabase verification: institutional PAPER_ONLY ledger revision 3, four ticks, latest committed 2026-12-09 18:21:40 UTC (23:51 IST), 100,000 virtual USDT equity, zero positions and net P&L. Automatic five-minute cadence remains unverified. Existing bounded sync run 48330823247 was re-run as job 148864360819; GitHub accepted it and the exchange step was observed in progress. No new transfer count verified yet. No new schedules, live orders, GPU or paid API work.
+
+## December 10 recovery evidence
+
+The existing [scheduled paper run](https://github.com/ahmednabeelshah/Rupaiyya/actions/runs/48372803240) committed the fourth PAPER_ONLY tick at 23:51 IST on December 9. Its log matches the independent Supabase read: revision 3, four ticks, 100,000 virtual USDT equity, zero open positions and zero net P&L. This confirms one scheduler-triggered commit. Sustained five-minute cadence remains unverified.
+
+[Existing research exchange](https://github.com/ahmednabeelshah/Rupaiyya/actions/runs/48330823247/attempts/3) completed with 1,560 pre-existing verified receipt pairs and 54 new verified transfers. Total 1,614 of 2,373, leaving 759 at the end of that attempt. Catalog: 21 indexed, one incomplete and one missing. Reverse direction: zero eligible. The same bounded workflow was invoked again after confirming attempt 3 was terminal. Verify the next completed attempt's reported unchanged + transferred count and remaining catalog entries before closing synchronization. No new schedule was added.
+
+The [MCP recovery branch](https://github.com/ahmednabeelshah/rupaiyya-mcp/blob/dev/dec8-backlog-recovery/HANDOFF.md) contains the KuCoin notebook, syntax validation and execution blockers.
