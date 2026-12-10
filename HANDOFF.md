@@ -19,3 +19,10 @@ The separate [archive workflow](https://github.com/ahmednabeelshah/Rupaiyya/acti
 A second [manual sync run 48321457975](https://github.com/ahmednabeelshah/Rupaiyya/actions/runs/48321457975) verified 80 new copies, bringing the cumulative total to **1,410 of 2,373**, with **963 remaining**. It published one more catalog snapshot and reported one incomplete snapshot.
 
 [Sync run 48330823247](https://github.com/ahmednabeelshah/Rupaiyya/actions/runs/48330823247) verified another 39 copies at the 128 MiB cap. Cumulative **1,449 of 2,373**, with **924 remaining**. Catalog: 21 indexed previously, one snapshot incomplete and awaiting catalog publication. No reverse transfers were eligible.
+
+
+## December 10 continuation verification
+
+Independent executor reads confirmed the previous 559,624-row durable total and immutable 80-batch plan (4 complete, 76 OKX pending). No fresh resume authorization was available in this execution context; resume without duplicating the completed batches. Owner reports manual work complete; the historical source permissions require a fresh live preflight because the prior checkpoint is frozen. No new Databricks run was submitted. The original forward checkpoint/result still return HTTP 404; this does not prove terminal run state.
+
+Read-only Supabase verification: institutional PAPER_ONLY ledger revision 3, four ticks, latest committed 2026-12-09 18:21:40 UTC (23:51 IST), 100,000 virtual USDT equity, zero positions and net P&L. Automatic five-minute cadence remains unverified. Existing bounded sync run 48330823247 was re-run as job 148864360819; GitHub accepted it and the exchange step was observed in progress. No new transfer count verified yet. No new schedules, live orders, GPU or paid API work.
