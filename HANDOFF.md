@@ -38,3 +38,9 @@ The [MCP recovery branch](https://github.com/ahmednabeelshah/rupaiyya-mcp/blob/d
 ## Recovery branch exchange
 
 The fifth attempt of run 48330823247 completed with **1,725 of 2,373** verified and **648 remaining**. Catalog status was 21 indexed and one incomplete. [Recovery run 48465508292](https://github.com/ahmednabeelshah/Rupaiyya/actions/runs/48465508292) was dispatched from commit `a267a1abb245916be4049870b0eed02f4ace96d1` after the main-branch attempt finished. The recovery branch adds a manual-only secondary-to-primary mode capped at 1 GiB and 800 files, with four simultaneous transfers. It retains the existing source re-list, create-only object and receipt writes, SHA-256 readback, and workflow concurrency lock. The reverse path and scheduled defaults retain their prior limits. Local syntax, catalog self-tests, and a mock transfer test covering plan mode, concurrency, cumulative caps, readback failure and retry succeeded. Catalog and final transfer completion are verified separately from dispatch.
+
+## Final research synchronization verification
+
+[Recovery workflow attempt 3](https://github.com/ahmednabeelshah/Rupaiyya/actions/runs/48465508292/attempts/3), exchange job 148882045324, completed successfully December 10 at 09:23 IST. The final five files passed create-only write and SHA-256 readback. **2,373 of 2,373 eligible secondary exports synchronized**, with zero remaining, zero oversized, and no eligible reverse transfers. Catalog verification checked 21 existing snapshots and published the last snapshot, giving **22 catalog snapshots** with zero missing, incomplete or ambiguous entries. Coverage is the exchange's eligible top-level JSON exports.
+
+The GitHub paper workflow is active. A fresh read still showed revision 3 and four ledger ticks, and Actions showed one successful scheduled run. Sustained five-minute cadence remains unverified.
