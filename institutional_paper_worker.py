@@ -29,7 +29,9 @@ def keyed(rows):
         result[sym]=row
     return result
 
-def tick(store, commit=False):
+def tick(store, commit=False, min_gap_seconds=0):
+    if type(min_gap_seconds) is not int or not 0 <= min_gap_seconds <= 300:
+        raise ValueError('invalid minimum tick gap')
     rows=store.request(BOOK,{"select":"revision,state","id":"eq.institutional-v1","limit":1})
     if len(rows)>1:
         raise ValueError("multiple books")
@@ -41,6 +43,12 @@ def tick(store, commit=False):
         snapshot=engine.metrics(state)
     else:
         old=rows[0]["state"]; revision=rows[0]["revision"]
+        if min_gap_seconds and cutoff-old["last"] < min_gap_seconds*1000:
+            if cutoff < old["last"]:
+                raise ValueError("exchange clock before committed tick")
+            snapshot=engine.metrics(old)
+            print(json.dumps({"mode":"PAPER_ONLY","committed":False,"skipped":"MINIMUM_GAP","snapshot":snapshot},allow_nan=False))
+            return snapshot
         source=sbdocs.read("app_state","scanner_1h_state")
         if not isinstance(source.get("signals"),dict):
             raise ValueError("scanner state unavailable")
@@ -86,8 +94,9 @@ def tick(store, commit=False):
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--commit",action="store_true")
+    p.add_argument("--min-gap-seconds",type=int,default=0)
     args=p.parse_args()
-    tick(PaperStore(),commit=args.commit)
+    tick(PaperStore(),commit=args.commit,min_gap_seconds=args.min_gap_seconds)
 
 if __name__=="__main__":
     main()

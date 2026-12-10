@@ -3,6 +3,10 @@ on:
   schedule:
     - cron: '3-58/5 * * * *'
   workflow_dispatch:
+  workflow_run:
+    workflows: ['Rupaiyya exact S01 S02 hourly scanner', 'Rupaiyya News Refresh']
+    types: [completed]
+    branches: [main]
 permissions:
   contents: read
 concurrency:
@@ -10,7 +14,13 @@ concurrency:
   cancel-in-progress: false
 jobs:
   paper:
-    if: github.ref == 'refs/heads/main' && vars.INSTITUTIONAL_PAPER_ENABLED != 'false'
+    if: >-
+      github.ref == 'refs/heads/main' && vars.INSTITUTIONAL_PAPER_ENABLED != 'false' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.event == 'schedule' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -18,7 +28,10 @@ jobs:
       SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python institutional_paper_worker.py --commit
+      - run: python institutional_paper_worker.py --commit --min-gap-seconds 240
