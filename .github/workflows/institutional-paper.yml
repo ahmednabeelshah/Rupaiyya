@@ -1,12 +1,7 @@
 name: Institutional paper worker
+# Owner-requested pause: restore automatic triggers only after explicit approval.
 on:
-  schedule:
-    - cron: '3-58/5 * * * *'
   workflow_dispatch:
-  workflow_run:
-    workflows: ['Rupaiyya exact S01 S02 hourly scanner', 'Rupaiyya News Refresh']
-    types: [completed]
-    branches: [main]
 permissions:
   contents: read
 concurrency:
@@ -14,13 +9,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   paper:
-    if: >-
-      github.ref == 'refs/heads/main' && vars.INSTITUTIONAL_PAPER_ENABLED != 'false' &&
-      (github.event_name != 'workflow_run' ||
-       (github.event.workflow_run.event == 'schedule' &&
-        github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.head_branch == 'main' &&
-        github.event.workflow_run.head_repository.full_name == github.repository))
+    # Keep even manual dispatch inert until the owner requests reactivation.
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
