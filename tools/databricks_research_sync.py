@@ -6,7 +6,9 @@ import json
 import os
 import re
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote, urlencode
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError, URLError
@@ -25,6 +27,9 @@ GROUPS = (
 MAX_FILE = 64 * 1024**2
 MAX_BYTES = 128 * 1024**2
 MAX_FILES = 200
+BACKLOG_MAX_BYTES = 1024 * 1024**2
+BACKLOG_MAX_FILES = 800
+BACKLOG_WORKERS = 4
 NAME = re.compile(r"[A-Za-z0-9_.-]+\.json\Z")
 
 
@@ -54,7 +59,12 @@ class Client:
         self.token = os.environ.get("DATABRICKS_" + label + "_TOKEN", "").strip()
         if not re.fullmatch(r"https://[a-z0-9-]+\.cloud\.databricks\.com", self.host) or not self.token:
             raise RuntimeError(self.label + ": invalid or missing host/token configuration")
-        self.opener = build_opener(NoRedirect())
+        self.local = threading.local()
+
+    def opener(self):
+        if not hasattr(self.local, "opener"):
+            self.local.opener = build_opener(NoRedirect())
+        return self.local.opener
 
     def call(self, kind, path, method="GET", data=None, query=None, limit=MAX_FILE):
         if not path.startswith(VOLUME + "/") and path != VOLUME:
@@ -67,7 +77,7 @@ class Client:
             headers["Content-Type"] = "application/octet-stream"
         for attempt in range(5):
             try:
-                with self.opener.open(Request(url, data=data, headers=headers, method=method), timeout=90) as response:
+                with self.opener().open(Request(url, data=data, headers=headers, method=method), timeout=90) as response:
                     body = response.read(limit + 1)
                     if len(body) > limit:
                         raise RuntimeError("Response exceeds size limit")
@@ -157,7 +167,18 @@ def completed(meta, target):
     return False
 
 
-def exchange(source, dest, mode):
+def stage_copy(source, dest, base, target, entry):
+    name, meta = entry
+    data = source.call("files", base + "/" + name, limit=meta["size"])
+    if len(data) != meta["size"]:
+        raise RuntimeError("Source size changed; retry next run")
+    sha = digest(data)
+    stem = marker_prefix(meta) + sha
+    dest.put_verified(target + "/" + stem + ".json", data)
+    return name, meta, stem, sha
+
+
+def exchange(source, dest, mode, *, max_bytes=MAX_BYTES, max_files=MAX_FILES, workers=1):
     source.ls(VOLUME)
     dest.ls(VOLUME)
     root = source.ls(VOLUME + "/exports", optional=True)
@@ -189,39 +210,51 @@ def exchange(source, dest, mode):
                 stats["pending_bytes"] += meta["size"]
         if mode != "sync" or not pending:
             continue
-        if stats["transferred"] >= MAX_FILES or stats["transferred_bytes"] >= MAX_BYTES:
+        if stats["transferred"] >= max_files or stats["transferred_bytes"] >= max_bytes:
             continue
         dest.mkdir(target_path)
         # Copy and verify bytes before publishing any receipt. Re-list source
         # metadata before committing this batch of independently versioned files.
-        staged = []
+        selected = []
+        selected_bytes = 0
         for name, meta in pending:
-            if stats["transferred"] >= MAX_FILES or stats["transferred_bytes"] + meta["size"] > MAX_BYTES:
+            if stats["transferred"] + len(selected) >= max_files:
+                break
+            if stats["transferred_bytes"] + selected_bytes + meta["size"] > max_bytes:
                 continue
-            data = source.call("files", base + "/" + name, limit=meta["size"])
-            if len(data) != meta["size"]:
-                raise RuntimeError("Source size changed; retry next run")
-            sha = digest(data)
-            stem = marker_prefix(meta) + sha
-            object_path = target_path + "/" + stem + ".json"
-            dest.put_verified(object_path, data)
-            staged.append((name, meta, stem, sha))
-            stats["transferred"] += 1
-            stats["transferred_bytes"] += len(data)
-        if staged:
-            _, after = entries(source, group)
-            for name, meta, stem, sha in staged:
-                if after.get(name) != meta:
-                    raise RuntimeError("Source metadata changed; uncommitted copies retained for safe retry")
-                receipt = encode({"schema": 1, "origin": source.label, **meta, "sha256": sha, "object": stem + ".json"})
-                dest.put_verified(target_path + "/" + stem + ".receipt.json", receipt)
+            selected.append((name, meta))
+            selected_bytes += meta["size"]
+        if not selected:
+            continue
+        if workers == 1:
+            staged = [stage_copy(source, dest, base, target_path, item) for item in selected]
+        else:
+            executor = ThreadPoolExecutor(max_workers=workers)
+            try:
+                staged = list(executor.map(
+                    lambda item: stage_copy(source, dest, base, target_path, item), selected
+                ))
+            finally:
+                executor.shutdown(cancel_futures=True)
+        _, after = entries(source, group)
+        for name, meta, stem, sha in staged:
+            if after.get(name) != meta:
+                raise RuntimeError("Source metadata changed; uncommitted copies retained for safe retry")
+            receipt = encode({"schema": 1, "origin": source.label, **meta, "sha256": sha, "object": stem + ".json"})
+            dest.put_verified(target_path + "/" + stem + ".receipt.json", receipt)
+        stats["transferred"] += len(staged)
+        stats["transferred_bytes"] += selected_bytes
     print(source.label + " -> " + dest.label + ": " + json.dumps(stats, sort_keys=True), flush=True)
+    return stats
 
 
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--mode", choices=("plan", "sync"), default="plan")
+    p.add_argument("--finish-backlog", action="store_true", help="Manual, bounded parallel exchange")
     args = p.parse_args()
+    if args.finish_backlog and args.mode != "sync":
+        p.error("--finish-backlog requires --mode sync")
     primary, secondary = Client("PRIMARY"), Client("SECONDARY")
     if primary.host == secondary.host:
         raise RuntimeError("Hosts must be distinct")
@@ -236,7 +269,9 @@ def main():
             failures.append(client.label)
     if failures:
         raise RuntimeError("Research volume unavailable in " + ", ".join(failures) + "; check catalog/schema/volume and token permissions")
-    exchange(secondary, primary, args.mode)
+    options = {"max_bytes": BACKLOG_MAX_BYTES, "max_files": BACKLOG_MAX_FILES,
+               "workers": BACKLOG_WORKERS} if args.finish_backlog else {}
+    exchange(secondary, primary, args.mode, **options)
     exchange(primary, secondary, args.mode)
     print("COMPLETE: " + args.mode + "; no Spark or production changes", flush=True)
 
