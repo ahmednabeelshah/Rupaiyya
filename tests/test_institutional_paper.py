@@ -86,6 +86,29 @@ class Institutional(unittest.TestCase):
         self.assertFalse(e.valid_signal(a,T))
         self.assertFalse(e.valid_signal(sig(),T-1))
         self.assertFalse(e.valid_signal(sig(),T+e.SIGNAL_AGE+1))
+    def test_automated_worker_skips_recent_tick_without_commit(self):
+        from unittest.mock import patch
+        import institutional_paper_worker as w
+        class Store:
+            def __init__(self):
+                self.calls=[]
+            def request(self,path,*args,**kwargs):
+                self.calls.append(path)
+                if path != w.BOOK:
+                    raise AssertionError("recent tick must not write")
+                return [{"revision":4,"state":e.initial(T)}]
+        store=Store()
+        with patch.object(w,"market",return_value={"serverTime":T+120000}) as m:
+            result=w.tick(store,commit=True,min_gap_seconds=240)
+        self.assertEqual(result["as_of"],T)
+        self.assertEqual(store.calls,[w.BOOK])
+        m.assert_called_once_with("/fapi/v1/time")
+        with patch.object(w,"market",return_value={"serverTime":T-1}):
+            with self.assertRaises(ValueError):
+                w.tick(store,commit=True,min_gap_seconds=240)
+        with self.assertRaises(ValueError):
+            w.tick(store,commit=True,min_gap_seconds=301)
+
     def test_worker_public_market_only(self):
         import institutional_paper_worker as w
         with self.assertRaises(ValueError): w.market("/fapi/v1/order")
