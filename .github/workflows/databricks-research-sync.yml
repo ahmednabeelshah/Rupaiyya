@@ -36,8 +36,13 @@ jobs:
           DATABRICKS_SECONDARY_HOST: ${{ secrets.DATABRICKS_SECONDARY_HOST }}
           DATABRICKS_SECONDARY_TOKEN: ${{ secrets.DATABRICKS_SECONDARY_TOKEN }}
           SYNC_MODE: ${{ github.event_name == 'schedule' && 'sync' || inputs.mode }}
+          BACKLOG_MODE: ${{ github.event_name == 'workflow_dispatch' && github.ref_name == 'dev/dec8-backlog-recovery' && inputs.mode == 'sync' }}
         run: |
-          python3 tools/databricks_research_sync.py --mode "$SYNC_MODE"
+          args=(--mode "$SYNC_MODE")
+          if [ "$BACKLOG_MODE" = true ]; then
+            args+=(--finish-backlog)
+          fi
+          python3 tools/databricks_research_sync.py "${args[@]}"
           if [ "$SYNC_MODE" = sync ]; then
             python3 tools/databricks_research_catalog.py
           fi
