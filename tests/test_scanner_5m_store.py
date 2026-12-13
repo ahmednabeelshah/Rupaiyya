@@ -136,6 +136,25 @@ class TestWrites(Base):
         self.assertTrue(self.sb.docs[("signals", "BTCUSDT_5000001")]["fs_pending"])
         self.assertTrue(self.store.fs_down)
 
+    def test_missing_trade_index_does_not_disable_signal_mirror(self):
+        class FailedPrecondition(Exception):
+            pass
+        self.seed(open_signal(global_status="EXPIRED", shadow_final=True, fs_pending=True))
+        query = Mock()
+        query.where.return_value = query
+        query.stream.side_effect = FailedPrecondition("The query requires an index.")
+        with patch.object(self.fs, "collection_group", return_value=query):
+            self.assertEqual(self.store.heal(), 0)
+            self.assertTrue(self.store.trade_index_unavailable)
+            self.assertFalse(self.store.fs_down)
+            self.assertTrue(self.sb.docs[("signals", "BTCUSDT_5000000")]["fs_pending"])
+            new = "ETHUSDT_5000001"
+            self.store.write_signal(new, open_signal(new, symbol="ETHUSDT"))
+            self.assertFalse(self.sb.docs[("signals", new)]["fs_pending"])
+            self.assertEqual(self.fs.docs[("signals", new)]["global_status"], "OPEN")
+            self.assertFalse(self.store.close_user_trades(new, "SL_HIT", 1, -1, None))
+            query.stream.assert_called_once()
+
     def test_no_mirror_configured_means_supabase_only(self):
         s = SignalStore(None, sb=self.sb)
         s.write_signal("BTCUSDT_5000001", {"global_status": "OPEN"})
