@@ -57,3 +57,16 @@ The API cannot inspect account billing subscriptions (HTTP 403), but the owner-p
 6. Keep the existing Binance scanner and workflow enabled until complete shadow verification (feed completeness, reconnects, cache restore, ranking/dedup and shared resource use) succeeds.
 
 No paid service or payment method was activated. No real signal or trade was submitted.
+
+## Continuation check — 2026-12-13 11:17 UTC
+
+Read-only Cloudflare Durable Object SQL query against the existing canary object (namespace `31529c5b1e4b4ba9bc78a208aa34322e`) returned status and cache rows last updated at **2026-12-13 11:17:20 UTC**. The object had already auto-stopped under its configured message guard; it was not restarted.
+
+- Runtime: `enabled=false`, `stopped=true`, `publish_enabled=false`; stop reason `daily_websocket_message_limit`.
+- Guard counters: 3,585,654 active ms today (59.8 minutes); 900,033 inbound messages; 226 alarms; 46,668 request-equivalent planning units. This is the scanner's local estimate, not a Cloudflare billing count. The 900,000 stop threshold was crossed by 33 messages before the snapshot was persisted.
+- SQLite candle cache: 1,132 series / 1,595,980 payload bytes. Per exchange: Binance 2 bytes, Bitget 2, Gate 916,070, KuCoin 216, MEXC 2, OKX 679,688. Thus meaningful candle data remained only for Gate and OKX; this read does not prove restore after restart.
+- Feed status remains incomplete: Binance and Bitget discovery HTTP 403; KuCoin discovery HTTP 429, 27 reconnects, close 1006; Gate 1,019 markets, 50 subscribed with 1,019 acknowledgements; MEXC 1,103 markets, 1 subscribed with 137 acknowledgements before close; OKX 542 markets, 50 subscribed with 542 acknowledgements. All sockets were disconnected at the stopped snapshot.
+- Account billing usage API still returns 403 for missing `billing:read`; the owner-confirmed Free/no-payment-method state remains the plan evidence. No paid service was activated.
+- PR head `13953bb5c469d306a53a06c5de89fbf0bbaf5ae2`: six-exchange Actions run `49100703792` and legacy five-minute scanner regression `49100703795` both completed successfully.
+
+No restart, exchange restriction workaround, production-scanner change, Supabase write, signal publication, or deployment was attempted. Continuous five-minute full-universe coverage is **not sustainable or verified** under observed Free-plan traffic and the current per-day scanner runtime/message caps. A controlled restore test and all feed blockers remain open.
