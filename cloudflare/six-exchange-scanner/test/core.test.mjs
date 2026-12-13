@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   EXCHANGES, DEFAULT_PARAMS, discoverMarkets, normalizeTrades, updateCandle,
   qualityConfirmation, candidateFor, rankAndDeduplicate, signalPayload, subscriptionMessages, filterPausedMarkets,
-  STEP_MS, validateParams,
+  STEP_MS, validateParams, normalizeNativeCandle,
 } from "../src/core.mjs";
 
 const NOW=1_800_000_000_000;
@@ -56,6 +56,12 @@ test("parses native aggressive side for all six venue trade formats",()=>{
     assert.equal(rows[0].side,side,ex);
     assert.equal(rows[0].price,100,ex);
   }
+});
+test("accepts only final Binance five-minute bars with genuine taker volume",()=>{
+  const raw={e:"kline",k:{s:"BTCUSDT",i:"5m",x:true,t:NOW,o:"100",h:"110",l:"90",c:"105",v:"10",V:"6",n:12}};
+  assert.equal(normalizeNativeCandle("BINANCE",raw).bar.buy_volume,6);
+  assert.equal(normalizeNativeCandle("BINANCE",{...raw,k:{...raw.k,x:false}}),null);
+  assert.equal(normalizeNativeCandle("BINANCE",{...raw,k:{...raw.k,V:"11"}}),null);
 });
 test("rejects non-finite, invalid-side and malformed trades",()=>{
   assert.equal(normalizeTrades("OKX",{data:[{instId:"BTC-USDT-SWAP",ts:String(NOW),side:"unknown",px:"NaN",sz:"1"}]}).length,0);
