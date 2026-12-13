@@ -386,5 +386,44 @@ class TestScannerDiagnostics(Base):
                 scanner_5m._load_paused_symbols()
 
 
+
+class TestVenueAdapters(unittest.TestCase):
+    def test_inventory_no_fixed_limit_and_exact_market_type(self):
+        from scanner_5m_venue_adapters import inventory
+        base = dict(active=True, quote="USDT", swap=True, linear=True, settle="USDT")
+        rows = {str(i):dict(base,id=f"COIN{i}-USDT-SWAP",symbol=f"COIN{i}/USDT:USDT") for i in range(400)}
+        rows["spot"] = dict(base,id="SPOT",symbol="BTC/USDT",swap=False)
+        rows["inactive"] = dict(base,id="HALT",symbol="HALT/USDT:USDT",active=False)
+        self.assertEqual(len(inventory("OKX",rows)),400)
+
+    def test_exact_flow_fields_and_timestamp_coverage(self):
+        from scanner_5m_venue_adapters import flow_rows, features
+        latest=1800000000000
+        raw=[{"ts":str(latest-(23-i)*300000),"buyVolume":str(i+1),"sellVolume":"1"} for i in range(24)]
+        rows=flow_rows("BITGET",{"code":"00000","data":raw})
+        self.assertEqual(features(rows,latest)["status"],"SHADOW_INPUT_READY")
+        self.assertEqual(features(rows[:-1],latest)["status"],"INCOMPLETE")
+        with self.assertRaises(ValueError):
+            flow_rows("OKX",{"code":"50000","data":[]})
+
+    def test_closed_candle_confirmation_and_gap_rejection(self):
+        from scanner_5m_venue_adapters import closed_prices
+        latest=1800000000000
+        raw=[[str(latest-(23-i)*300000),"100","102","99","101","10","10","1000","1"] for i in range(24)]
+        self.assertEqual(len(closed_prices("OKX",{"code":"0","data":raw} ,latest)),24)
+        raw[-1][-1]="0"
+        with self.assertRaises(ValueError):
+            closed_prices("OKX",{"code":"0","data":raw},latest)
+
+    def test_unsupported_venue_never_queries_directional_proxy(self):
+        from scanner_5m_venue_adapters import scan_venue
+        with patch("scanner_5m_venue_adapters.discover",return_value={"COIN_USDT":"COIN/USDT:USDT"}), \
+             patch("scanner_5m_venue_adapters.evaluate") as evaluate:
+            result=scan_venue("GATE",{},1800000000000,{},set())
+        self.assertEqual(result["unsupported"],1)
+        self.assertEqual(result["scanned"],0)
+        evaluate.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
