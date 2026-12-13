@@ -15,28 +15,28 @@ This is an isolated shadow replacement candidate. The existing Binance scanner a
 
 ## Free-plan usage review
 
-The Cloudflare DO Metrics view for the canary namespace, Dec 13 (last-24-hour view), showed 131 requests, 0 errors, 220 GB-sec billable duration, 253k inbound non-hibernatable WebSocket messages, 1k outbound messages, 47.81 MB P99 memory, and 289 SQLite rows read / 833 written. Request types: 103 Alarm, 21 HTTP, 7 RPC. Cloudflare's Workers observability usage endpoint counted 96 canary events through 10:44 UTC; this is a telemetry count, not the namespace's DO request metric.
+The Cloudflare DO Metrics view for the canary namespace, Dec 13 (last-24-hour view, last refreshed at 10:44 UTC), showed 131 requests, 0 errors, 220 GB-sec billable duration, 253k inbound non-hibernatable WebSocket messages, 1k outbound messages, 47.81 MB P99 memory, and 289 SQLite rows read / 833 written. Request types: 103 Alarm, 21 HTTP, 7 RPC. Cloudflare's Workers observability usage endpoint counted 115 canary events through 10:49 UTC; this is a telemetry count, not the namespace's DO request metric.
 
-At the 10:44 UTC private SQL snapshot, local counters were 1,632,691 active milliseconds (27.2 minutes), 216,683 inbound messages, 96 alarms and 641,788 bytes in cache. The message counters differ from Cloudflare's independently sampled WebSocket metric. The SQL cache was 641,788 bytes; the dashboard storage metric displayed 0 B, which remains an unresolved discrepancy. Account-wide subscription/billing API access returns HTTP 403, so account totals are not treated as a live quota guarantee. Existing Vincent namespaces must remain undisturbed. Do not activate paid services or add billing details.
+At the 10:49 UTC private SQL snapshot, local counters were 1,875,987 active milliseconds (31.3 minutes), 306,049 inbound messages, 111 alarms and 781,088 bytes in cache. The message counters differ from Cloudflare's independently sampled WebSocket metric. The SQL cache was 781,088 bytes; the dashboard storage metric displayed 0 B, which remains an unresolved discrepancy. Account-wide subscription/billing API access returns HTTP 403, so account totals are not treated as a live quota guarantee. Existing Vincent namespaces must remain undisturbed. Do not activate paid services or add billing details.
 
 ## Live shadow verification (2026-12-13)
 
 Active source deployment: `346eafe5a6554662a31b1bbc0ff70070` at 10:45:21 UTC, Durable Object namespace `31529c5b1e4b4ba9bc78a208aa34322e`. Existing `SCANNER_CONTROL_TOKEN` and `SUPABASE_PUBLISHABLE_KEY` bindings were verified after the content-only upload. The schedule was returned to hourly after startup checks.
 
-Authenticated status at 10:44:28 UTC:
+Authenticated status at 10:49:35 UTC:
 
 | Exchange | Eligible market count | Result |
 |---|---:|---|
 | Binance | 0 | inventory HTTP 403; disconnected |
 | Bitget | 0 | inventory HTTP 403; disconnected |
-| Gate | 1,019 | connected; 1,019 acks reported, but only 50 subscribed and completion false |
-| KuCoin | 709 | refresh HTTP 429; disconnected, close 1011, 7 reconnect attempts |
-| MEXC | 1,103 | connected; 1,103 acks reported, but only 1 subscribed and completion false |
-| OKX | 542 | connected; 542 acks reported, but only 50 subscribed and completion false |
+| Gate | 1,019 | connected; 1,019 acks reported, but only 50 subscribed, 21 messages expected, completion false |
+| KuCoin | 0 at latest refresh (709 earlier) | refresh HTTP 429; disconnected; close 1011 and 7 reconnect attempts observed in earlier snapshot |
+| MEXC | 1,103 | connected; 94 acks at latest snapshot, but only 1 subscribed, 1,103 messages expected, completion false |
+| OKX | 542 | connected; 542 acks reported, but only 50 subscribed, 11 messages expected, completion false |
 
 Counts are per venue and may contain cross-exchange duplicate instruments. Three of six sockets were connected, but subscription status is incomplete/inconsistent. Full six-exchange feed coverage and five-minute full-universe scan performance are **not verified**. The observed subscription acknowledgement inconsistency and exchange 403/429 responses need resolution before promotion.
 
-The private SQLite snapshot contained 957 cache series / 641,788 bytes: Gate 481,376 bytes, OKX 159,779 bytes, KuCoin 627 bytes, and empty payloads for Binance, Bitget and MEXC. Candle persistence is live for Gate and OKX; a live restart-and-restore check is still pending. The RLS-limited Supabase shadow read succeeded and wrote a timestamp; it does not establish access to protected configuration. No signal was published.
+The private SQLite snapshot contained 996 cache series / 781,088 bytes: Gate 538,796 bytes and OKX 242,284 bytes, with 2-byte empty payloads for KuCoin, Binance, Bitget and MEXC. Candle persistence is live for Gate and OKX; a controlled restart-and-restore check is still pending. The RLS-limited Supabase shadow read succeeded (last read timestamp 10:48:34 UTC); it does not establish access to protected configuration. No signal was published.
 
 ## Regression tests and deployment history
 
