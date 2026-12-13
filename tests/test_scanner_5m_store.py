@@ -136,6 +136,25 @@ class TestWrites(Base):
         self.assertTrue(self.sb.docs[("signals", "BTCUSDT_5000001")]["fs_pending"])
         self.assertTrue(self.store.fs_down)
 
+    def test_missing_trade_index_does_not_disable_signal_mirror(self):
+        class FailedPrecondition(Exception):
+            pass
+        self.seed(open_signal(global_status="EXPIRED", shadow_final=True, fs_pending=True))
+        query = Mock()
+        query.where.return_value = query
+        query.stream.side_effect = FailedPrecondition("The query requires an index.")
+        with patch.object(self.fs, "collection_group", return_value=query):
+            self.assertEqual(self.store.heal(), 0)
+            self.assertTrue(self.store.trade_index_unavailable)
+            self.assertFalse(self.store.fs_down)
+            self.assertTrue(self.sb.docs[("signals", "BTCUSDT_5000000")]["fs_pending"])
+            new = "ETHUSDT_5000001"
+            self.store.write_signal(new, open_signal(new, symbol="ETHUSDT"))
+            self.assertFalse(self.sb.docs[("signals", new)]["fs_pending"])
+            self.assertEqual(self.fs.docs[("signals", new)]["global_status"], "OPEN")
+            self.assertFalse(self.store.close_user_trades(new, "SL_HIT", 1, -1, None))
+            query.stream.assert_called_once()
+
     def test_no_mirror_configured_means_supabase_only(self):
         s = SignalStore(None, sb=self.sb)
         s.write_signal("BTCUSDT_5000001", {"global_status": "OPEN"})
@@ -347,6 +366,27 @@ class TestScannerDiagnostics(Base):
         self.assertTrue(fcm.call_args.kwargs["experimental"])
         self.assertIn("EXPERIMENTAL",telegram.call_args.args[0])
 
+    def test_mirror_failure_does_not_notify_unavailable_android_signal(self):
+        self.fs.fail = True
+        result, fcm, telegram = self.run_scan(self.candles(), publish=True)
+        self.assertEqual(result["verified_writes"], 1)
+        self.assertEqual(result["notification_ready"], 0)
+        self.assertEqual(result["notification_blocked_mirror"], 1)
+        self.assertEqual((fcm, telegram), (0, 0))
+        self.assertTrue(self.sb.docs[("signals", "BTCUSDT_"+str(self.NOW//300000))]["fs_pending"])
+
+    def test_healthy_mirror_keeps_normal_notification_delivery(self):
+        result, fcm, telegram = self.run_scan(self.candles(), publish=True)
+        self.assertEqual(result["notification_ready"], 1)
+        self.assertEqual(result["notification_blocked_mirror"], 0)
+        self.assertEqual((fcm, telegram), (1, 1))
+
+    def test_pending_signal_price_update_not_sent(self):
+        self.seed(open_signal(fs_pending=True))
+        with patch.object(scanner_5m, "_signal_push_data") as data:
+            scanner_5m.push_open_price_updates({"BTCUSDT":100.0})
+        data.assert_not_called()
+
     def test_unconfirmed_flow_does_not_publish(self):
         rows = self.candles()
         rows[-1][1] = rows[-1][4]
@@ -491,6 +531,35 @@ class TestVenueAdapters(unittest.TestCase):
         self.assertEqual(result["unsupported"],1)
         self.assertEqual(result["scanned"],0)
         evaluate.assert_not_called()
+
+
+
+class TestScopedIndexProvisioning(unittest.TestCase):
+    def test_existing_ready_index_is_not_recreated(self):
+        from scripts.ensure_user_trades_index import ensure_index, FIELDS
+        session=Mock()
+        session.get.return_value.json.return_value={"indexes":[
+            {"queryScope":"COLLECTION_GROUP","fields":FIELDS+[{"fieldPath":"__name__","order":"ASCENDING"}],"state":"READY"}]}
+        ensure_index(session)
+        session.post.assert_not_called()
+
+    def test_missing_index_creates_only_targeted_configuration(self):
+        from scripts.ensure_user_trades_index import ensure_index, FIELDS, BASE
+        session=Mock()
+        session.get.return_value.json.side_effect=[{"indexes":[]},{"indexes":[
+            {"queryScope":"COLLECTION_GROUP","fields":FIELDS,"state":"READY"}]}]
+        session.post.return_value.status_code=200
+        ensure_index(session)
+        session.post.assert_called_once_with(BASE,json={"queryScope":"COLLECTION_GROUP","fields":FIELDS},timeout=20)
+
+    def test_denied_inventory_does_not_change_indexes(self):
+        from scripts.ensure_user_trades_index import ensure_index
+        session=Mock()
+        session.get.return_value.ok=False
+        session.get.return_value.status_code=403
+        with self.assertRaisesRegex(RuntimeError,"HTTP 403"):
+            ensure_index(session)
+        session.post.assert_not_called()
 
 
 if __name__ == "__main__":

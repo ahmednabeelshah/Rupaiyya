@@ -1,0 +1,27 @@
+name: Ensure scanner trade index
+on:
+  push:
+    branches: [main]
+    paths:
+      - scripts/ensure_user_trades_index.py
+      - .github/workflows/ensure_user_trades_index.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-user-trades-index
+  cancel-in-progress: false
+jobs:
+  ensure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install google-auth requests
+      - name: Ensure exact missing index (no IAM or index deletion)
+        env:
+          FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
+        run: python scripts/ensure_user_trades_index.py

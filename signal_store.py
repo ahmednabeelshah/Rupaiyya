@@ -48,6 +48,7 @@ class SignalStore:
         self.fs = fs                  # firestore client, or None = Supabase only
         self.sb = sb
         self.fs_down = fs is None
+        self.trade_index_unavailable = False  # a missing query index is not a signal-write outage
         self._fs_mod = fs_mod         # firebase_admin.firestore (lazy; injectable for tests)
 
     # ---- mirror plumbing -------------------------------------------------------------------------
@@ -90,11 +91,23 @@ class SignalStore:
         """Firestore-only until per-user state moves to Supabase (Phase 4). Idempotent: only ACTIVE trades match."""
         if self.fs is None:
             return True               # no mirror configured: nothing to close
+        if self.trade_index_unavailable:
+            return False
         fs_mod = self._firestore()
 
         def go():
-            for ut in self.fs.collection_group("user_trades").where("signal_id", "==", signal_id) \
-                    .where("status", "==", "ACTIVE").stream():
+            # Materialize the bounded-by-signal query before changing any trade.
+            # A missing composite index must not disable unrelated signal writes.
+            try:
+                rows = list(self.fs.collection_group("user_trades").where("signal_id", "==", signal_id)
+                            .where("status", "==", "ACTIVE").stream())
+            except Exception as exc:
+                if type(exc).__name__ == "FailedPrecondition" and "requires an index" in str(exc).lower():
+                    self.trade_index_unavailable = True
+                    print("FIRESTORE_TRADE_INDEX_REQUIRED", signal_id, flush=True)
+                    return
+                raise
+            for ut in rows:
                 ut.reference.set({"status": "CLOSED", "close_reason": outcome, "exit_price": exit_px,
                                   "realized_r": realized_r, "closed_at": closed_at}, merge=True)
                 user_doc = ut.reference.parent.parent
@@ -102,7 +115,7 @@ class SignalStore:
                     user_doc.set({"active_signal_ids": fs_mod.ArrayRemove([signal_id]),
                                   "active_trade_count": fs_mod.Increment(-1),
                                   "updated_at": closed_at}, merge=True)
-        return self._mirror("user_trades " + signal_id, go)
+        return self._mirror("user_trades " + signal_id, go) and not self.trade_index_unavailable
 
     def mark_pending(self, signal_id):
         """Flag a signal whose Firestore side effects failed so heal() retries them."""
