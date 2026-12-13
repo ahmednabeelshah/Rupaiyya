@@ -169,6 +169,9 @@ def push_open_price_updates(prices):
     at=int(time.time()*1000)
     for sig_id,d in store.open_signals():
         if str(d.get("exchange") or "BINANCE").upper()!="BINANCE":continue
+        # Android currently reads and approves signals in Firestore. Never refresh
+        # a notification whose authoritative signal has not been mirrored.
+        if d.get("fs_pending") is not False:continue
         px=prices.get(str(d.get("symbol","")).upper())
         if px is None:continue
         data=_signal_push_data(sig_id,d,px,at,True)
@@ -474,7 +477,8 @@ def scan_5m_signals(params: dict, publish=False, now_ms=None, experimental=False
                  rejected_volume=0, rejected_taker_ratio=0, invalid_levels=0,
                  base_qualified=0, rejected_confirmation=0, qualified=0, ranked_out=0,
                  cooldown=0, rejected_quote=0, quality_policy=QUALITY_POLICY,
-                 signal_writes=0, verified_writes=0, budget_deferred=0,
+                 signal_writes=0, verified_writes=0, notification_ready=0,
+                 notification_blocked_mirror=0, budget_deferred=0,
                  rate_limit_stopped=0, universe=params.get("universe_audit", {}))
     dynamic = "universe_audit" in params
     symbols = params["symbols"]
@@ -583,11 +587,18 @@ def scan_5m_signals(params: dict, publish=False, now_ms=None, experimental=False
                     if stored.get("signal_id") != sig_id or stored.get("global_status") != "OPEN":
                         raise RuntimeError("5m signal readback failed")
                     stats["verified_writes"] += 1
-                    row["decision"] = "PUBLISHED"
-                    push_fcm_signal(sig_id,sym,side,entry,sl,tp1,tp2,int(params["ttl_seconds"]),experimental=experimental,
-                                    created_at=payload["created_at"], expires_at=payload["expires_at"])
-                    label = "EXPERIMENTAL / UNVALIDATED — " if experimental else ""
-                    send_telegram(f"⚡ {label}<b>{side} {sym}</b> (5m)\nEntry: <code>{entry}</code>\nSL: <code>{sl}</code> | TP1: <code>{tp1}</code> | TP2: <code>{tp2}</code>")
+                    # A Supabase write alone is not Android delivery readiness.
+                    if stored.get("fs_pending") is not False:
+                        stats["notification_blocked_mirror"] += 1
+                        row["decision"] = "MIRROR_PENDING_NO_NOTIFICATION"
+                        print("FCM_SKIPPED_MIRROR_PENDING", sig_id, flush=True)
+                    else:
+                        stats["notification_ready"] += 1
+                        row["decision"] = "PUBLISHED"
+                        push_fcm_signal(sig_id,sym,side,entry,sl,tp1,tp2,int(params["ttl_seconds"]),experimental=experimental,
+                                        created_at=payload["created_at"], expires_at=payload["expires_at"])
+                        label = "EXPERIMENTAL / UNVALIDATED — " if experimental else ""
+                        send_telegram(f"⚡ {label}<b>{side} {sym}</b> (5m)\nEntry: <code>{entry}</code>\nSL: <code>{sl}</code> | TP1: <code>{tp1}</code> | TP2: <code>{tp2}</code>")
     # GitHub retains these per-bar observations; no trades or personal data in evidence.
     print("SCANNER_5M_EVIDENCE", json.dumps({"bucket": bucket, "params": {k:v for k,v in params.items() if k in DEFAULT_PARAMS and k != "symbols"}, "markets": evidence}, sort_keys=True, allow_nan=False), flush=True)
     print("SCANNER_5M_RESULT", json.dumps(stats, sort_keys=True), flush=True)
