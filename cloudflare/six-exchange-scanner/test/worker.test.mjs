@@ -129,7 +129,7 @@ test("shadow publication fails closed without a service-role secret",async()=>{
 test("daily message limit automatically closes the shadow scanner",async()=>{
   const ctx=makeCtx(),obj=new ScannerDO(ctx,env); await obj.ready;
   obj.enabled=true; obj.budget.running_since_ms=Date.now();
-  obj.budget.incoming_messages=999_999;
+  obj.budget.incoming_messages=899_999;
   const closed=[];
   obj.sockets.set("BINANCE",{close:(...args)=>closed.push(args)});
   obj.onMessage("BINANCE","ping");
@@ -137,6 +137,18 @@ test("daily message limit automatically closes the shadow scanner",async()=>{
   assert.equal(obj.enabled,false);
   assert.equal(obj.budget.stop_reason,"daily_websocket_message_limit");
   assert.deepEqual(closed[0],[1000,"free resource guard: daily_websocket_message_limit"]);
+  assert.equal(ctx.storage.alarm,null);
+});
+
+test("daily alarm guard shuts down before the Free request budget can be exhausted",async()=>{
+  const ctx=makeCtx(),obj=new ScannerDO(ctx,env); await obj.ready;
+  obj.enabled=true; obj.budget.running_since_ms=Date.now(); obj.budget.alarm_count=3_999;
+  const closed=[];
+  obj.sockets.set("GATE",{close:(...args)=>closed.push(args)});
+  await obj.alarm();
+  assert.equal(obj.enabled,false);
+  assert.equal(obj.budget.stop_reason,"daily_alarm_limit");
+  assert.deepEqual(closed[0],[1000,"free resource guard: daily_alarm_limit"]);
   assert.equal(ctx.storage.alarm,null);
 });
 
