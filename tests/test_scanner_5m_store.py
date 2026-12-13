@@ -323,6 +323,63 @@ class TestScannerDiagnostics(Base):
             q.json.return_value = {"symbol":"BTCUSDT","price":"100.05","time":self.NOW}
             self.assertEqual(scanner_5m.entry_quote("BTCUSDT",100,self.NOW),100.05)
 
+    def test_dynamic_universe_without_top_n_cap(self):
+        base = dict(status="TRADING", contractType="PERPETUAL", quoteAsset="USDT",
+                    marginAsset="USDT", underlyingType="COIN", onboardDate=0)
+        rows = [dict(base, symbol=f"COIN{i}USDT") for i in range(120)]
+        rows += [dict(base, symbol="HALTUSDT", status="BREAK"),
+                 dict(base, symbol="QUARTERUSDT", contractType="CURRENT_QUARTER"),
+                 dict(base, symbol="STOCKUSDT", underlyingType="EQUITY"),
+                 dict(base, symbol="NEWUSDT", onboardDate=self.NOW),
+                 dict(base, symbol="BAD-IDUSDT")]
+        response = Mock(status_code=200)
+        response.json.return_value = {"symbols": rows}
+        with patch.object(scanner_5m.requests, "get", return_value=response):
+            symbols, audit = scanner_5m.discover_symbols({"COIN3USDT"}, self.NOW)
+        self.assertEqual(len(symbols), 119)
+        self.assertIn("COIN119USDT", symbols)
+        self.assertNotIn("COIN3USDT", symbols)
+        self.assertEqual(audit["eligible"], 119)
+        self.assertEqual(audit["excluded_other_market"], 2)
+        self.assertEqual(audit["excluded_noncrypto"], 1)
+        self.assertEqual(audit["unsupported_identity"], 1)
+        self.assertEqual(audit["insufficient_listing_history"], 1)
+
+    def test_universe_discovery_error_does_not_fall_back(self):
+        response = Mock(status_code=200)
+        response.json.return_value = {"symbols": []}
+        with patch.object(scanner_5m.requests, "get", return_value=response):
+            with self.assertRaises(RuntimeError):
+                scanner_5m.discover_symbols(set(), self.NOW)
+
+    def test_promoted_legacy_list_does_not_truncate_dynamic_universe(self):
+        with patch.object(scanner_5m.store, "read_params", return_value={"symbols":["BTCUSDT"], "vol_z_min":2.0}), \
+             patch.object(scanner_5m, "_load_paused_symbols", return_value={"ETHUSDT"}), \
+             patch.object(scanner_5m, "discover_symbols", return_value=(["BTCUSDT","SOLUSDT"], {"eligible":2})) as discover:
+            params = scanner_5m.load_promoted_params()
+        discover.assert_called_once_with({"ETHUSDT"})
+        self.assertEqual(params["symbols"], ["BTCUSDT","SOLUSDT"])
+        self.assertEqual(params["vol_z_min"],2.0)
+
+    def test_partial_universe_cannot_publish(self):
+        params = {**scanner_5m.DEFAULT_PARAMS, "symbols":["BTCUSDT","ETHUSDT"], "universe_audit":{"eligible":2}}
+        results = [("BTCUSDT", ("OK", self.candles())), ("ETHUSDT", ("BUDGET_DEFERRED", None))]
+        with patch.object(scanner_5m.store.sb, "read_many", return_value={}, create=True), \
+             patch.object(scanner_5m, "fetch_universe_bars", return_value=iter(results)), \
+             patch.object(scanner_5m, "entry_quote") as quote:
+            stats = scanner_5m.scan_5m_signals(params, publish=True, now_ms=self.NOW)
+        self.assertEqual(stats["scanned"],1)
+        self.assertEqual(stats["budget_deferred"],1)
+        self.assertEqual(stats["signal_writes"],0)
+        quote.assert_not_called()
+
+    def test_rate_limit_stops_remaining_requests(self):
+        response = Mock(status_code=429)
+        with patch.object(scanner_5m.requests,"get",return_value=response), \
+             patch.object(scanner_5m,"SCAN_WORKERS",1):
+            result = list(scanner_5m.fetch_universe_bars(["BTCUSDT","ETHUSDT"],self.NOW,True))
+        self.assertEqual([status for _,(status,_) in result],["RATE_LIMIT_STOP","RATE_LIMIT_STOP"])
+
     def test_pause_controls_fail_closed(self):
         with patch.object(scanner_5m.sbdocs, "read", side_effect=RuntimeError("offline")):
             with self.assertRaises(RuntimeError):
