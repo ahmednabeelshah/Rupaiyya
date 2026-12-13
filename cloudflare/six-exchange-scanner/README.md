@@ -46,3 +46,8 @@ The private SQLite snapshot contained 996 cache series / 781,088 bytes: Gate 538
 - Do not broaden Supabase RLS. Keep publishing off until the migration and authorized service-role binding are available and reviewed. Do not activate paid services.
 
 Run local tests from this directory with `npm test`. Tests are offline; production feed, Supabase, and quota evidence must be checked separately as above.
+
+
+## Latest continuation snapshot (2026-12-13 11:17 UTC)
+
+Read-only SQL status from the existing namespace showed the object auto-stopped after reaching 900,033 inbound messages (configured stop threshold 900,000) and 3,585,654 active ms today. It remained disabled and publication remained off. Candle cache: 1,132 series / 1,595,980 payload bytes, with meaningful cache only on Gate (916,070 bytes) and OKX (679,688 bytes). Binance/Bitget inventory still returned HTTP 403; KuCoin HTTP 429 with 27 reconnects/close 1006. Gate/MEXC/OKX subscription counts remained incomplete/inconsistent, and all sockets were disconnected after the guard stopped the scanner. The head's six-exchange and legacy five-minute regression workflows both passed. No restart or deployment was performed; continuous five-minute full-universe Free-plan coverage and restart restoration remain unverified.
