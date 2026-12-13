@@ -103,6 +103,7 @@ export class ScannerDO {
       await this.persistBudget();
     }
     this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS scanner_cache (exchange TEXT PRIMARY KEY, version INTEGER NOT NULL, payload TEXT NOT NULL, updated_ms INTEGER NOT NULL)");
+    this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS scanner_status (singleton INTEGER PRIMARY KEY CHECK(singleton=1), payload TEXT NOT NULL, updated_ms INTEGER NOT NULL)");
     for(const row of this.ctx.storage.sql.exec("SELECT exchange, version, payload FROM scanner_cache").toArray()){
       if(row.version!==CACHE_VERSION||!EXCHANGES.includes(row.exchange)) continue;
       try {
@@ -477,6 +478,8 @@ export class ScannerDO {
     this.lastFlush=now;
     this.budget.cache_flushes++;
     await this.persistBudget();
+    const status=this.status();
+    this.ctx.storage.sql.exec("INSERT INTO scanner_status(singleton,payload,updated_ms) VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET payload=excluded.payload,updated_ms=excluded.updated_ms",JSON.stringify(status),now);
   }
   async evaluateBucket(now=timeNow()){
     const bucket=Math.floor(now/STEP_MS);

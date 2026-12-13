@@ -5,11 +5,16 @@ import { parseScannerConfiguration, readScannerConfiguration, publishCandidate }
 
 class MemorySql {
   rows=new Map();
+  statusRow=null;
   exec(query,...args) {
     if(query.startsWith("SELECT exchange")) return {toArray:()=>[...this.rows.values()]};
+    if(query.startsWith("SELECT payload FROM scanner_cache")) return {toArray:()=>[...this.rows.values()].map(r=>({payload:r.payload}))};
     if(query.startsWith("INSERT INTO scanner_cache")) {
       const [exchange,version,payload,updated_ms]=args;
       this.rows.set(exchange,{exchange,version,payload,updated_ms});
+    }
+    if(query.startsWith("INSERT INTO scanner_status")) {
+      const [payload,updated_ms]=args; this.statusRow={payload,updated_ms};
     }
     return {toArray:()=>[]};
   }
@@ -146,4 +151,5 @@ test("budget usage and cache footprint survive object restart",async()=>{
   await obj.flushCache();
   assert.ok(obj.budget.cache_bytes>0);
   assert.equal(obj.budget.cache_flushes,1);
+  assert.equal(JSON.parse(ctx.storage.sql.statusRow.payload).service,"rupaiyya-six-exchange-scanner");
 });
