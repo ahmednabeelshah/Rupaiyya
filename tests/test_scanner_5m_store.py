@@ -347,6 +347,27 @@ class TestScannerDiagnostics(Base):
         self.assertTrue(fcm.call_args.kwargs["experimental"])
         self.assertIn("EXPERIMENTAL",telegram.call_args.args[0])
 
+    def test_mirror_failure_does_not_notify_unavailable_android_signal(self):
+        self.fs.fail = True
+        result, fcm, telegram = self.run_scan(self.candles(), publish=True)
+        self.assertEqual(result["verified_writes"], 1)
+        self.assertEqual(result["notification_ready"], 0)
+        self.assertEqual(result["notification_blocked_mirror"], 1)
+        self.assertEqual((fcm, telegram), (0, 0))
+        self.assertTrue(self.sb.docs[("signals", "BTCUSDT_"+str(self.NOW//300000))]["fs_pending"])
+
+    def test_healthy_mirror_keeps_normal_notification_delivery(self):
+        result, fcm, telegram = self.run_scan(self.candles(), publish=True)
+        self.assertEqual(result["notification_ready"], 1)
+        self.assertEqual(result["notification_blocked_mirror"], 0)
+        self.assertEqual((fcm, telegram), (1, 1))
+
+    def test_pending_signal_price_update_not_sent(self):
+        self.seed(open_signal(fs_pending=True))
+        with patch.object(scanner_5m, "_signal_push_data") as data:
+            scanner_5m.push_open_price_updates({"BTCUSDT":100.0})
+        data.assert_not_called()
+
     def test_unconfirmed_flow_does_not_publish(self):
         rows = self.candles()
         rows[-1][1] = rows[-1][4]
