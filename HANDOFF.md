@@ -9,7 +9,7 @@ Work remains isolated on branch `feat/cloudflare-do-six-exchange-scanner-2026121
 - Durable Object namespace: `31529c5b1e4b4ba9bc78a208aa34322e`
 - Schedule: hourly at minute 0; runtime remains guarded by persisted daily limits.
 - `SCANNER_ENABLED=true`; `PUBLISH_ENABLED=false`. Existing private control-token and Supabase publishable-key bindings are still present. No signal-writing service-role key was introduced.
-- Local tests: `npm test` 26/26 passed. Node syntax checks passed. GitHub Actions for commit `955685d3b5459b5c905b14b8de6d61828553aa47` passed: runs `49098925771` (six-exchange) and `49098925779` (existing five-minute scanner regression).
+- Local tests: `npm test` 26/26 passed. Node syntax checks passed. On PR head `df4f745df3c84d9444257ab4f7009d9feee0d1fa`, GitHub Actions passed: run `49100538766` (six-exchange) and run `49100538770` (existing five-minute scanner regression).
 
 The scanner implements Binance, Bitget, Gate, KuCoin, MEXC and OKX discovery/trade adapters, untruncated market subscription batching, directional-flow candles, gap-aware candle checkpoints, reconnection, global candidate ranking/deduplication, strict quality gates and Supabase publication fail-closed behavior. No order endpoint exists.
 
