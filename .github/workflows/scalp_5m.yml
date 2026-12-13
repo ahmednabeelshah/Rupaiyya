@@ -80,6 +80,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           SCALP_5M_LIVE: ${{ vars.SCALP_5M_LIVE }}
+          SCALP_5M_VALIDATED_POLICY: ${{ vars.SCALP_5M_VALIDATED_POLICY }}
         run: python scanner_5m.py
 
       - name: Monthly Keep-Alive Commit
