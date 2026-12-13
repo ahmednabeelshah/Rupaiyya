@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ScannerDO } from "../src/index.mjs";
+import { ScannerDO, fetchInventory } from "../src/index.mjs";
 import { parseScannerConfiguration, readScannerConfiguration, publishCandidate } from "../src/supabase.mjs";
 
 class MemorySql {
@@ -26,6 +26,16 @@ function makeCtx(sql=new MemorySql()) {
     async blockConcurrencyWhile(fn){return fn();}};
 }
 const env={SCANNER_ENABLED:"false",PUBLISH_ENABLED:"false",SCANNER_CONTROL_TOKEN:"test-only"};
+
+test("honors exchange cooldown and Retry-After without using substitute markets",async()=>{
+  const old=globalThis.fetch;
+  try {
+    globalThis.fetch=async()=>({ok:false,status:429,headers:{get:()=>"120"}});
+    await assert.rejects(fetchInventory("KUCOIN",Date.now()),e=>e.status===429&&e.retryMs===120000);
+    globalThis.fetch=async()=>({ok:false,status:403,headers:{get:()=>null}});
+    await assert.rejects(fetchInventory("BINANCE",Date.now()),e=>e.status===403&&e.retryMs===3600000);
+  } finally { globalThis.fetch=old; }
+});
 
 test("control routes require a token and remain disabled by default",async()=>{
   const ctx=makeCtx(), obj=new ScannerDO(ctx,env);
