@@ -432,7 +432,7 @@ def closed_window(raw, now_ms):
         return None
 
 
-def scan_5m_signals(params: dict, publish=False, now_ms=None, experimental=False):
+def scan_5m_signals(params: dict, publish=False, now_ms=None, experimental=False, trial_expires_at=None):
     validate_params(params)
     now_ms = int(time.time()*1000) if now_ms is None else now_ms
     bucket = now_ms // STEP_MS
@@ -504,6 +504,8 @@ def scan_5m_signals(params: dict, publish=False, now_ms=None, experimental=False
         row["decision"] = "TOP_CANDIDATE"
         if publish and any(stats[k] for k in ("request_failed", "invalid_or_stale", "rate_limit_stopped", "budget_deferred")):
             row["decision"] = "REJECT_PARTIAL_FEED"
+        elif publish and experimental and (type(trial_expires_at) is not int or time.time() >= trial_expires_at):
+            row["decision"] = "TRIAL_EXPIRED"
         elif publish:
             # One candidate only. Do not fall through to weaker setups if blocked.
             if int(time.time()*1000)//STEP_MS != bucket:
@@ -527,6 +529,8 @@ def scan_5m_signals(params: dict, publish=False, now_ms=None, experimental=False
                 else:
                     if int(time.time()*1000)//STEP_MS != bucket:
                         raise RuntimeError("5m reservation exceeded publication window")
+                    if experimental and time.time() >= trial_expires_at:
+                        raise RuntimeError("Experimental trial expired before publication")
                     created = datetime.now(timezone.utc)
                     payload = {
                         "signal_id": sig_id, "symbol": sym, "base": sym[:-4], "quote": "USDT",
@@ -597,7 +601,8 @@ def main():
                 raise RuntimeError("Binance price feed unavailable")
             manage_open_signals(prices)
             push_open_price_updates(prices)
-        stats = scan_5m_signals(params, publish=live or experimental, experimental=experimental)
+        stats = scan_5m_signals(params, publish=live or experimental, experimental=experimental,
+                               trial_expires_at=trial.get("expires_at") if experimental else None)
         status = ("NO_ELIGIBLE_SYMBOLS" if stats["configured"] == 0 else
                   "NO_VALID_DATA" if stats["scanned"] == 0 and stats["duplicate"] == 0 else
                   "PARTIAL_DATA" if any(stats[k] for k in ("request_failed", "invalid_or_stale", "rate_limit_stopped", "budget_deferred")) else
