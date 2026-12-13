@@ -109,9 +109,11 @@ def _signal_push_data(sig_id, d, latest=None, quote_at=None, update=False):
     if expires is None and created is not None:
         try:expires=created+int(d.get("ttl_seconds") or 0)*1000
         except (TypeError,ValueError):pass
-    if expires is not None:
-        if expires<=int(time.time()*1000):return None
-        result["expires_at_ms"]=str(expires)
+    if expires is None or expires<=int(time.time()*1000):
+        return None
+    result["expires_at_ms"]=str(expires)
+    if created is not None:
+        result["created_at_ms"]=str(created)
     if latest is not None and quote_at is not None:
         try:
             if float(latest)>0 and math.isfinite(float(latest)):
@@ -119,10 +121,27 @@ def _signal_push_data(sig_id, d, latest=None, quote_at=None, update=False):
         except (ValueError,TypeError):pass
     return result
 
-def push_fcm_signal(sig_id: str, sym: str, side: str, entry: float, sl: float, tp1: float, tp2: float, ttl: int, experimental=False):
+def _bounded_fcm_ttl(data, now_ms=None, max_seconds=None):
+    """FCM storage TTL may never outlive the authoritative server expiry."""
+    now_ms = int(time.time()*1000) if now_ms is None else now_ms
+    try:
+        remaining = (int(data["expires_at_ms"])-now_ms)//1000
+    except (KeyError, TypeError, ValueError):
+        return None
+    if remaining <= 0:
+        return None
+    return min(remaining, max_seconds) if max_seconds is not None else remaining
+
+
+def push_fcm_signal(sig_id: str, sym: str, side: str, entry: float, sl: float, tp1: float, tp2: float, ttl: int, experimental=False, created_at=None, expires_at=None):
     try:
         d={"symbol":sym,"side":side,"entry":entry,"sl":sl,"tp1":tp1,"tp2":tp2,
-           "market_type":"FUTURES","created_at":int(time.time()*1000),"ttl_seconds":ttl}
+           "market_type":"FUTURES","created_at":created_at,"expires_at":expires_at,"ttl_seconds":ttl}
+        # Do not recreate a deadline when delivering a signal. The caller must
+        # supply the exact timestamps written to the authoritative signal row.
+        if created_at is None or expires_at is None:
+            print("FCM_SKIPPED_MISSING_SERVER_DEADLINE", sig_id, flush=True)
+            return
         price=None; at=None
         try:
             q=requests.get(f"{BINANCE_FAPI}/fapi/v1/ticker/price",params={"symbol":sym},timeout=5)
@@ -134,7 +153,14 @@ def push_fcm_signal(sig_id: str, sym: str, side: str, entry: float, sl: float, t
             data["experimental"] = "true" if experimental else "false"
             data["validation_status"] = "UNVALIDATED_TRIAL" if experimental else "VALIDATED"
             from firebase_admin import messaging
-            messaging.send(messaging.Message(data=data,topic="signals",android=messaging.AndroidConfig(priority="high")))
+            sent_ms = int(time.time()*1000)
+            delivery_ttl = _bounded_fcm_ttl(data, sent_ms)
+            if delivery_ttl is None:
+                print("FCM_SKIPPED_EXPIRED", sig_id, flush=True)
+                return
+            data["sent_at_ms"] = str(sent_ms)
+            messaging.send(messaging.Message(data=data,topic="signals",android=messaging.AndroidConfig(priority="high",ttl=delivery_ttl)))
+            print("FCM_ACCEPTED", sig_id, "sent_at_ms", sent_ms, "expires_at_ms", data["expires_at_ms"], "delivery_ttl", delivery_ttl, flush=True)
     except Exception as e:print("FCM warn",type(e).__name__)
 
 def push_open_price_updates(prices):
@@ -149,7 +175,12 @@ def push_open_price_updates(prices):
         if not data or "expires_at_ms" not in data:continue
         try:
             from firebase_admin import messaging
-            messaging.send(messaging.Message(data=data,topic="signals",android=messaging.AndroidConfig(priority="normal")))
+            sent_ms = int(time.time()*1000)
+            delivery_ttl = _bounded_fcm_ttl(data, sent_ms, max_seconds=30)
+            if delivery_ttl is None:
+                continue
+            data["sent_at_ms"] = str(sent_ms)
+            messaging.send(messaging.Message(data=data,topic="signals",android=messaging.AndroidConfig(priority="normal",ttl=delivery_ttl)))
         except Exception as e:print("FCM update warn",type(e).__name__)
 
 def manage_open_signals(tickers: dict):
@@ -553,7 +584,8 @@ def scan_5m_signals(params: dict, publish=False, now_ms=None, experimental=False
                         raise RuntimeError("5m signal readback failed")
                     stats["verified_writes"] += 1
                     row["decision"] = "PUBLISHED"
-                    push_fcm_signal(sig_id,sym,side,entry,sl,tp1,tp2,int(params["ttl_seconds"]),experimental=experimental)
+                    push_fcm_signal(sig_id,sym,side,entry,sl,tp1,tp2,int(params["ttl_seconds"]),experimental=experimental,
+                                    created_at=payload["created_at"], expires_at=payload["expires_at"])
                     label = "EXPERIMENTAL / UNVALIDATED — " if experimental else ""
                     send_telegram(f"⚡ {label}<b>{side} {sym}</b> (5m)\nEntry: <code>{entry}</code>\nSL: <code>{sl}</code> | TP1: <code>{tp1}</code> | TP2: <code>{tp2}</code>")
     # GitHub retains these per-bar observations; no trades or personal data in evidence.

@@ -279,6 +279,41 @@ class TestScannerDiagnostics(Base):
         rows.append([ts,100,101,99,100,1000,ts+299999,0,0,1000])
         self.assertEqual(self.run_scan(rows)[0]["qualified"], 1)
 
+    def test_push_deadline_uses_server_timestamp_and_remaining_delivery_ttl(self):
+        created=datetime.datetime.fromtimestamp((self.NOW-120000)/1000, UTC)
+        expires=datetime.datetime.fromtimestamp((self.NOW+780000)/1000, UTC)
+        d={"symbol":"BTCUSDT","side":"LONG","entry":100,"sl":99,"tp1":101,"tp2":102,
+           "created_at":created,"expires_at":expires,"ttl_seconds":900}
+        with patch.object(scanner_5m.time,"time",return_value=self.NOW/1000):
+            data=scanner_5m._signal_push_data("BTCUSDT_1234567",d)
+        self.assertEqual(int(data["created_at_ms"]),self.NOW-120000)
+        self.assertEqual(int(data["expires_at_ms"]),self.NOW+780000)
+        self.assertEqual(scanner_5m._bounded_fcm_ttl(data,self.NOW),780)
+        self.assertEqual(scanner_5m._bounded_fcm_ttl(data,self.NOW,max_seconds=30),30)
+        self.assertIsNone(scanner_5m._bounded_fcm_ttl(data,self.NOW+779500))
+        self.assertIsNone(scanner_5m._bounded_fcm_ttl({},self.NOW))
+        with patch.object(scanner_5m.time,"time",return_value=(self.NOW+780000)/1000):
+            self.assertIsNone(scanner_5m._signal_push_data("BTCUSDT_1234567",d))
+
+    def test_fcm_message_has_expiry_bounded_ttl(self):
+        from types import ModuleType
+        firebase=ModuleType("firebase_admin")
+        firebase.messaging=Mock()
+        response=Mock(status_code=200)
+        response.json.return_value={"price":"100"}
+        created=datetime.datetime.fromtimestamp((self.NOW-10000)/1000,UTC)
+        expires=datetime.datetime.fromtimestamp((self.NOW+890000)/1000,UTC)
+        with patch.dict(sys.modules,{"firebase_admin":firebase}), \
+             patch.object(scanner_5m.requests,"get",return_value=response), \
+             patch.object(scanner_5m.time,"time",return_value=self.NOW/1000):
+            scanner_5m.push_fcm_signal("BTCUSDT_1234567","BTCUSDT","LONG",100,99,101,102,900,
+                                      created_at=created,expires_at=expires)
+            self.assertEqual(firebase.messaging.AndroidConfig.call_args.kwargs["ttl"],890)
+            self.assertEqual(firebase.messaging.Message.call_args.kwargs["data"]["expires_at_ms"],str(self.NOW+890000))
+            self.assertEqual(firebase.messaging.send.call_count,1)
+            scanner_5m.push_fcm_signal("BTCUSDT_1234567","BTCUSDT","LONG",100,99,101,102,900)
+            self.assertEqual(firebase.messaging.send.call_count,1)
+
     def test_explicit_trial_requires_exact_policy_mode_and_bounded_expiry(self):
         now = self.NOW//1000
         trial = {"enabled":True,"policy":scanner_5m.QUALITY_POLICY,
