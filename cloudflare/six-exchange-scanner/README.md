@@ -1,30 +1,35 @@
 # Rupaiyya six-exchange Durable Object scanner (canary)
 
-This is an isolated replacement candidate. It does not modify or stop the existing Binance scanner.
+This is an isolated shadow replacement candidate. It does not modify or stop the existing Binance scanner.
 
-## Safety defaults
+## Safety and operating defaults
 
-- `SCANNER_ENABLED=false` and `PUBLISH_ENABLED=false` in `wrangler.toml`.
-- All routes require the secret bearer `SCANNER_CONTROL_TOKEN`. No secret value belongs in source or logs.
-- Only the six hard-coded public exchange market-data hosts are reachable by the WebSocket adapters. Supabase access is restricted to the existing Rupaiyya project host and fixed REST/RPC endpoints.
-- Signals are signal-only, have the existing quality thresholds and pause controls, and are sent through the additive, service-role-only `rupaiyya_publish_scanner_signal` database function. No order endpoint exists.
-- Market/candle gaps, missing subscriptions, stale quotes, unknown identities, stale configuration, and partial venue feeds fail closed. Candles are derived from native aggressor-side trades, never synthesized across a gap. The cache is checkpointed in SQLite Durable Object storage.
-- Each socket is rotated before the documented 15-minute outbound-connection lifecycle window; close/reconnect uses bounded exponential backoff. Every discovered eligible native contract is subscribed; there is no top-N cap.
+- `SCANNER_ENABLED=false` and `PUBLISH_ENABLED=false` in `wrangler.toml`. Shadow deployment may set `SCANNER_ENABLED=true` only while `PUBLISH_ENABLED=false`.
+- All control/status routes require the secret bearer `SCANNER_CONTROL_TOKEN`; no secret value is committed or logged.
+- Only the six hard-coded public exchange market-data hosts are reachable by WebSocket adapters. Supabase access is restricted to the existing Rupaiyya project and fixed REST/RPC endpoints.
+- Signals remain signal-only, use the existing quality thresholds and pause controls, and can be written only through the additive, service-role-only `rupaiyya_publish_scanner_signal` RPC. No order endpoint exists.
+- Market/candle gaps, missing subscriptions, stale quotes, unknown identities, stale configuration, and partial venue feeds fail closed. Candles are derived from native aggressor-side trades, never synthesized across a gap. SQLite DO storage checkpoints the candles.
+- Every eligible active linear USDT perpetual is subscribed without a top-N cap. Sockets rotate before the documented 15-minute outbound-connection lifecycle window and use bounded exponential reconnect backoff.
+- The scanner enforces a daily 2-hour active-time cap, stops at 990,000 inbound WebSocket messages (10,000-message margin below its 1,000,000 ceiling), and refuses snapshots over 256 MiB. A limit closes sockets and deletes the alarm until the next UTC day. Counters persist across object restarts.
 
-## Existing infrastructure requirements
+## Free-plan budget reservation
 
-Set the existing Supabase URL/key and a high-entropy scanner control token as Worker secrets. Do not create a new Supabase project or key. Existing Binance GitHub Actions workflow and secrets remain untouched. Apply the SQL migration using the repository's existing, reviewed Supabase migration workflow only after review. Deploy this as the separate canary name in this folder; do not alter the current Binance worker or workflow.
+The account owner supplied dashboard screenshots confirming Workers Free and no payment method. Cloudflare metadata also confirms a standard account and two existing SQLite-backed Durable Object namespaces. The Billing Subscriptions API still returns HTTP 403 to the connected integration.
 
-## Account and cost preflight (2026-12-13)
+Cloudflare's published Free limits are 100,000 Durable Object requests/day and 13,000 GB-s/day; SQLite limits are 5 million reads/day, 100,000 writes/day, and 5 GB stored. The scanner's maximum reservation is approximately 50,500 DO request-equivalents/day (1,000,000 incoming messages ÷ 20 plus 480 15-second alarms and a small control allowance), 921.6 GB-s/day for 2 hours at 128 MB, 256 MiB stored, and under 4,000 SQLite row writes/day at configured checkpoint cadence. This reserves roughly half the request allowance, over 90% of duration, 95% of storage, and over 96% of writes for existing account workloads.
 
-Cloudflare account metadata identifies a standard account and currently lists two SQLite-backed Durable Object namespaces, which confirms existing DO capability. The Billing Subscriptions endpoint returned HTTP 403, so the account's actual Workers Free/Paid enrollment, contracted coverage, and spending controls could not be verified. Do not deploy or start the scanner while that remains unresolved.
+These are per-scanner ceilings, not account-wide usage readings. The Workers Dashboard Durable Objects page showed actual Dec 13 shared usage before deployment: 206 DO requests, 0.563 GB-sec duration, 302 SQLite rows written, 0 rows read, and 69.63 kB SQLite storage across Vincent's two namespaces. `VincentRunRegistry` accounted for 185 requests, 0.55 GB-sec, and 45.06 kB; `VincentGpuJournal` accounted for 21 requests, 0.013 GB-sec, and 24.58 kB. Workers home showed 986 total requests and about 1.01k invocations over the last 24 hours. These are point-in-time baselines, not predictive account-wide caps. Free has no paid fallback while the account remains Free, but shared quota exhaustion could affect other Workers. The scanner cap reserves substantial capacity based on this observed baseline; monitor live totals and stop earlier if other workloads grow.
 
-Cloudflare's current published DO limits are 100,000 requests/day and 13,000 GB-s/day on Free; SQLite Free limits are 5 million row reads/day, 100,000 row writes/day, and 5 GB stored. On Paid, the included allowances are 1 million requests/month and 400,000 GB-s/month, with overage pricing of $0.15/million requests and $12.50/million GB-s; SQLite Paid includes 25 billion reads, 50 million writes, and 5 GB-month before metered overage. An always-active 128 MB instance uses approximately 11,059 GB-s/day or 331,776 GB-s over 30 days before any other activity. The current 10-second alarm cadence alone produces about 8,640 Durable Object alarm invocations and alarm writes per day; six one-minute cache snapshots add about 8,640 SQLite row writes/day. Both fit the published Free per-day request/write ceilings in isolation, but exchange-stream message volume is additional and is not measurable without a live run. Incoming WebSocket traffic is billed at 20 messages per request for billing. Exact request, duration, and storage use cannot be estimated before real feed-volume and account-plan measurements; this workload could exceed Free request limits. No paid service or deployment was enabled.
+## Supabase boundary
 
-## Test
+Shadow mode reads the existing publishable key through RLS and never writes signals. The current RLS policy permits the `pulse` app-state document; it does not expose `scalp_5m_params` or `weekly_ai_committee`. Do not broaden RLS to expose protected configuration. Thus live shadow feed/candle verification can be separated from full policy-config verification. Publication additionally requires the existing service-role key and reviewed SQL migration, and must stay off until both are available and reviewed. No new project or service key is needed.
 
-From this directory, run `npm test`. The tests use Node's built-in runner and do not contact exchanges, Supabase, Firestore, Firebase, Cloudflare, or production. They cover universe discovery, all six directional adapters, candle continuity, quality/ranking, signal levels, uncapped subscriptions, authoritative pause controls, authorization, disabled-by-default operation, and cache checkpoint recovery.
+## Verification and deployment status
 
-## Cutover gate
+Local Node regression suite: 24/24 pass. GitHub Actions previously passed runs `49093495630` and `49093495638` for the prior revision; the new cap and read-only Supabase changes still require CI. Tests are offline; there has been no live Worker deployment, exchange feed test, or Supabase API call from the Worker. The live Binance scanner/workflow remains unchanged.
 
-Keep the existing Binance scheduled workflow running. Before any live canary, an owner must verify the Cloudflare plan/budget and approve the expected charges (if any), confirm Worker secrets are already available, apply the migration, deploy with publication disabled, and run a shadow feed long enough to prove full subscription acknowledgement, five-minute universe coverage, reconnection, cache restoration, and zero duplicate/reserved signals. Enable publication only after those checks, and stop the old scanner only after the replacement is independently verified.
+Before starting a shadow deployment, validate the updated revision and bind the existing publishable key plus a generated high-entropy control token. Deploy only as this separate canary Worker; leave `PUBLISH_ENABLED=false`, do not apply the signal-writing migration for shadow-only observation, and do not alter the Binance Worker/workflow. Before any publication enablement, provide the existing service-role secret to the canary using Cloudflare's secret manager and apply the reviewed migration through the existing Supabase migration workflow. No paid service or payment method is to be activated.
+
+## Tests
+
+Run `npm test` from this directory. The built-in Node tests do not contact exchanges, Supabase, Firebase, Cloudflare, or production. They cover all six adapter payloads, market discovery without arbitrary truncation, candle continuity/cache restoration, quality and ranking, pause controls, authorization, disabled defaults, read-only key handling, publication fail-closed behavior, and local resource-stop behavior.

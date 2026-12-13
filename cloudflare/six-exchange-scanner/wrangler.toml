@@ -9,7 +9,7 @@ SCANNER_ENABLED = "false"
 PUBLISH_ENABLED = "false"
 
 [triggers]
-crons = ["*/5 * * * *"]
+crons = ["0 * * * *"]
 
 [[durable_objects.bindings]]
 name = "SCANNER"

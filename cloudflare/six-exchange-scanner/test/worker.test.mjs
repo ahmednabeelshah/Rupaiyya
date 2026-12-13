@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ScannerDO } from "../src/index.mjs";
-import { parseScannerConfiguration } from "../src/supabase.mjs";
+import { parseScannerConfiguration, readScannerConfiguration, publishCandidate } from "../src/supabase.mjs";
 
 class MemorySql {
   rows=new Map();
@@ -15,7 +15,9 @@ class MemorySql {
   }
 }
 function makeCtx(sql=new MemorySql()) {
-  return {storage:{sql,alarm:null,async setAlarm(t){this.alarm=t;},async deleteAlarm(){this.alarm=null;}},
+  const values=new Map();
+  return {storage:{sql,values,alarm:null,async get(k){return values.get(k);},async put(k,v){values.set(k,structuredClone(v));},
+      async setAlarm(t){this.alarm=t;},async deleteAlarm(){this.alarm=null;}},
     async blockConcurrencyWhile(fn){return fn();}};
 }
 const env={SCANNER_ENABLED:"false",PUBLISH_ENABLED:"false",SCANNER_CONTROL_TOKEN:"test-only"};
@@ -29,6 +31,13 @@ test("control routes require a token and remain disabled by default",async()=>{
   assert.equal(start.status,409);
   assert.equal(obj.status().enabled,false);
   assert.equal(obj.status().publish_enabled,false);
+});
+test("startup fails closed and releases its runtime reservation when Supabase config is unavailable",async()=>{
+  const ctx=makeCtx(),obj=new ScannerDO(ctx,{...env,SCANNER_ENABLED:"true"}); await obj.ready;
+  await assert.rejects(()=>obj.start(),/publishable key is not configured/);
+  assert.equal(obj.enabled,false);
+  assert.equal(obj.budget.running_since_ms,0);
+  assert.equal(ctx.storage.alarm,null);
 });
 test("Durable Object checkpoints and restores candle cache rows",async()=>{
   const sql=new MemorySql(),ctx=makeCtx(sql),obj=new ScannerDO(ctx,env);
@@ -90,4 +99,51 @@ test("answers exchange text and KuCoin JSON heartbeats",async()=>{
   obj.sockets.set("KUCOIN",{send:x=>sent.push(x)});
   obj.onMessage("KUCOIN",JSON.stringify({id:"hb-1",type:"ping"}));
   assert.deepEqual(JSON.parse(sent[1]),{id:"hb-1",type:"pong"});
+});
+
+test("shadow Supabase configuration uses the existing publishable key without write-capable auth",async()=>{
+  const originalFetch=globalThis.fetch;
+  let captured;
+  globalThis.fetch=async(url,init)=>{
+    captured={url,headers:init.headers};
+    return {ok:true,status:200,async json(){return [{document_id:"pulse",payload:{json:'{"paused_symbols":["BTCUSDT"]}'}}]}};
+  };
+  try {
+    const cfg=await readScannerConfiguration({SUPABASE_PUBLISHABLE_KEY:"sb_publishable_test"});
+    assert.equal(cfg.paused.has("BTCUSDT"),true);
+    assert.equal(captured.headers.apikey,"sb_publishable_test");
+    assert.equal(captured.headers.Authorization,undefined);
+    assert.match(captured.url,/tzdttlynhakorlvremwt\.supabase\.co\/rest\/v1\//);
+  } finally { globalThis.fetch=originalFetch; }
+});
+
+test("shadow publication fails closed without a service-role secret",async()=>{
+  await assert.rejects(()=>publishCandidate({SUPABASE_PUBLISHABLE_KEY:"sb_publishable_public"},{signal_id:"BTCUSDT_123456"}),/service-role secret/);
+});
+
+test("daily message limit automatically closes the shadow scanner",async()=>{
+  const ctx=makeCtx(),obj=new ScannerDO(ctx,env); await obj.ready;
+  obj.enabled=true; obj.budget.running_since_ms=Date.now();
+  obj.budget.incoming_messages=999_999;
+  const closed=[];
+  obj.sockets.set("BINANCE",{close:(...args)=>closed.push(args)});
+  obj.onMessage("BINANCE","ping");
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(obj.enabled,false);
+  assert.equal(obj.budget.stop_reason,"daily_websocket_message_limit");
+  assert.deepEqual(closed[0],[1000,"free resource guard: daily_websocket_message_limit"]);
+  assert.equal(ctx.storage.alarm,null);
+});
+
+test("budget usage and cache footprint survive object restart",async()=>{
+  const ctx=makeCtx(),obj=new ScannerDO(ctx,env); await obj.ready;
+  obj.budget.incoming_messages=1234; obj.budget.active_ms=5678;
+  await obj.persistBudget();
+  const restored=new ScannerDO(ctx,env); await restored.ready;
+  assert.equal(restored.budget.incoming_messages,1234);
+  assert.equal(restored.budget.active_ms,5678);
+  obj.candles.set("BINANCE:BTCUSDT",[{open_ms:1_799_999_700_000,open:10,high:11,low:9,close:10,volume:5,buy_volume:3,sell_volume:2,trade_count:4,final:false}]);
+  await obj.flushCache();
+  assert.ok(obj.budget.cache_bytes>0);
+  assert.equal(obj.budget.cache_flushes,1);
 });

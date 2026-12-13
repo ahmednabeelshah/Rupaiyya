@@ -13,6 +13,15 @@ const HOSTS = new Set([
 const CONTROL_PATHS = new Set(["/control/start","/control/stop","/health","/status"]);
 const CACHE_VERSION=2;
 const CACHE_FLUSH_MS=60_000;
+const ALARM_INTERVAL_MS=15_000;
+// Reserve at least ~40% of the Free request allowance and over 90% of the
+// Free duration allowance for other Workers. The object also enforces its own
+// hard ceilings; Free does not silently upgrade to paid service.
+const MAX_ACTIVE_MS_PER_DAY=2*60*60*1000;
+const MAX_INCOMING_MESSAGES_PER_DAY=1_000_000;
+const MESSAGE_STOP_THRESHOLD=MAX_INCOMING_MESSAGES_PER_DAY-10_000;
+const MAX_CACHE_BYTES=256*1024*1024;
+const BUDGET_KEY="scanner_budget_v1";
 const MARKET_REFRESH_MS=15*60_000;
 const FEED_FRESH_MS=90_000;
 const MAX_SOCKET_AGE_MS=14*60_000;
@@ -74,11 +83,25 @@ export class ScannerDO {
     this.markets=Object.fromEntries(EXCHANGES.map(x=>[x,[]]));
     this.byNative=Object.fromEntries(EXCHANGES.map(x=>[x,new Map()]));
     this.candles=new Map(); this.latest=new Map(); this.recentTradeIds=new Map(); this.sockets=new Map();
-    this.feed={}; this.pausedCounts=Object.fromEntries(EXCHANGES.map(x=>[x,0])); this.inventoryOk=Object.fromEntries(EXCHANGES.map(x=>[x,false])); this.reconnects={}; this.failures={}; this.lastRefresh=0; this.lastFlush=0;
+    this.feed={}; this.pausedCounts=Object.fromEntries(EXCHANGES.map(x=>[x,0])); this.inventoryOk=Object.fromEntries(EXCHANGES.map(x=>[x,false])); this.reconnects={}; this.reconnectAt={}; this.failures={}; this.lastRefresh=0; this.lastFlush=0;
     this.lastEvaluatedBucket=-1; this.startedAt=0; this.pausedSymbols=new Set(); this.initialized=false;
+    this.budget={day:null,active_ms:0,running_since_ms:0,incoming_messages:0,alarm_count:0,
+      cache_bytes:0,stop_reason:null,cache_flushes:0};
+    this.stoppingForBudget=false;
     this.ready=this.ctx.blockConcurrencyWhile(async()=>{await this.initialize();});
   }
   async initialize(){
+    const saved=await this.ctx.storage.get(BUDGET_KEY);
+    if(saved&&typeof saved==="object") this.budget={...this.budget,...saved};
+    this.rollBudgetDay(timeNow());
+    // A DO restart closes its sockets. Conservatively charge the persisted
+    // active interval until recovery rather than undercounting Free usage.
+    if(this.budget.running_since_ms){
+      this.budget.active_ms+=Math.max(0,timeNow()-this.budget.running_since_ms);
+      this.budget.running_since_ms=0;
+      if(this.budget.active_ms>=MAX_ACTIVE_MS_PER_DAY) this.budget.stop_reason="daily_runtime_limit";
+      await this.persistBudget();
+    }
     this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS scanner_cache (exchange TEXT PRIMARY KEY, version INTEGER NOT NULL, payload TEXT NOT NULL, updated_ms INTEGER NOT NULL)");
     for(const row of this.ctx.storage.sql.exec("SELECT exchange, version, payload FROM scanner_cache").toArray()){
       if(row.version!==CACHE_VERSION||!EXCHANGES.includes(row.exchange)) continue;
@@ -93,7 +116,45 @@ export class ScannerDO {
         }
       } catch { this.failures.cache_restore=(this.failures.cache_restore||0)+1; }
     }
+    this.budget.cache_bytes=this.ctx.storage.sql.exec("SELECT payload FROM scanner_cache").toArray()
+      .reduce((sum,row)=>sum+new TextEncoder().encode(row.payload||"").byteLength,0);
+    if(this.budget.cache_bytes>MAX_CACHE_BYTES)this.budget.stop_reason="daily_cache_size_limit";
+    await this.persistBudget();
     this.initialized=true;
+  }
+  utcDay(now=timeNow()){return new Date(now).toISOString().slice(0,10);}
+  rollBudgetDay(now=timeNow()){
+    const day=this.utcDay(now);
+    if(this.budget.day===day) return;
+    this.budget={day,active_ms:0,running_since_ms:this.enabled?now:0,incoming_messages:0,
+      alarm_count:0,cache_bytes:this.budget.cache_bytes||0,stop_reason:null,cache_flushes:0};
+  }
+  activeMsToday(now=timeNow()){
+    this.rollBudgetDay(now);
+    return this.budget.active_ms+(this.budget.running_since_ms?Math.max(0,now-this.budget.running_since_ms):0);
+  }
+  async persistBudget(){await this.ctx.storage.put(BUDGET_KEY,this.budget);}
+  async stopForBudget(reason){
+    if(this.stoppingForBudget)return;
+    this.stoppingForBudget=true;
+    this.rollBudgetDay();
+    this.budget.active_ms=this.activeMsToday();
+    this.budget.running_since_ms=0;
+    this.budget.stop_reason=reason;
+    this.stopped=true; this.enabled=false;
+    for(const socket of this.sockets.values())try{socket.close(1000,"free resource guard: "+reason);}catch{}
+    this.sockets.clear();
+    try{await this.flushCache();}catch{}
+    await this.persistBudget();
+    await this.ctx.storage.deleteAlarm();
+    this.stoppingForBudget=false;
+  }
+  async enforceBudget(){
+    this.rollBudgetDay();
+    const active=this.activeMsToday();
+    if(active>=MAX_ACTIVE_MS_PER_DAY){await this.stopForBudget("daily_runtime_limit");return true;}
+    if(this.budget.incoming_messages>=MAX_INCOMING_MESSAGES_PER_DAY){await this.stopForBudget("daily_websocket_message_limit");return true;}
+    return false;
   }
   async fetch(request) {
     await this.ready;
@@ -117,24 +178,45 @@ export class ScannerDO {
         connected:!!this.sockets.get(x),last_message_ms:this.feed[x]?.last_message_ms||null,
         subscribed:this.feed[x]?.subscribed||0,reconnects:this.reconnects[x]||0,inventory_ok:this.inventoryOk[x]===true,paused:this.pausedCounts[x]||0,
         acknowledged:this.feed[x]?.acked?.size||0,last_error:this.feed[x]?.last_error||null}])),
-      cache_series:this.candles.size,paused_symbols:this.pausedSymbols.size,started_at:this.startedAt||null};
+      cache_series:this.candles.size,paused_symbols:this.pausedSymbols.size,started_at:this.startedAt||null,
+      resource_guard:{plan_target:"workers_free",utc_day:this.budget.day,active_ms_today:this.activeMsToday(),
+        max_active_ms_per_day:MAX_ACTIVE_MS_PER_DAY,incoming_messages_today:this.budget.incoming_messages,
+        max_incoming_messages_per_day:MAX_INCOMING_MESSAGES_PER_DAY,automatic_message_stop_at:MESSAGE_STOP_THRESHOLD,
+        estimated_message_request_units:Math.ceil(this.budget.incoming_messages/20),
+        cache_bytes:this.budget.cache_bytes,max_cache_bytes:MAX_CACHE_BYTES,alarm_count_today:this.budget.alarm_count,
+        cache_flushes_today:this.budget.cache_flushes,auto_stop_reason:this.budget.stop_reason}};
   }
   async start(){
     if(this.enabled) return;
+    this.rollBudgetDay();
+    if(this.budget.stop_reason||this.activeMsToday()>=MAX_ACTIVE_MS_PER_DAY||
+       this.budget.incoming_messages>=MESSAGE_STOP_THRESHOLD||this.budget.cache_bytes>MAX_CACHE_BYTES)return;
     this.enabled=true; this.stopped=false; this.startedAt=timeNow();
-    await this.refreshMarkets(true);
-    for(const exchange of EXCHANGES) {
-      if(this.markets[exchange].length) await this.connect(exchange);
-      else this.feed[exchange]={connected:true,subscribed:0,subscribed_ack:true,acked:new Set()};
+    this.budget.running_since_ms=this.startedAt;
+    await this.persistBudget();
+    try {
+      await this.refreshMarkets(true);
+      for(const exchange of EXCHANGES) {
+        if(this.markets[exchange].length) await this.connect(exchange);
+        else this.feed[exchange]={connected:true,subscribed:0,subscribed_ack:true,acked:new Set()};
+      }
+      await this.ctx.storage.setAlarm(timeNow()+ALARM_INTERVAL_MS);
+    } catch(e) {
+      await this.stop();
+      throw e;
     }
-    await this.ctx.storage.setAlarm(timeNow()+10_000);
   }
   async stop(){
+    this.rollBudgetDay();
+    if(this.budget.running_since_ms)this.budget.active_ms=this.activeMsToday();
+    this.budget.running_since_ms=0;
     this.stopped=true; this.enabled=false;
     for(const socket of this.sockets.values()) try{socket.close(1000,"operator stop");}catch{}
     this.sockets.clear();
-    await this.flushCache();
-    await this.ctx.storage.deleteAlarm();
+    try{await this.flushCache();}finally{
+      await this.persistBudget();
+      await this.ctx.storage.deleteAlarm();
+    }
   }
   async refreshMarkets(force=false){
     const now=timeNow();
@@ -260,10 +342,19 @@ export class ScannerDO {
     const n=(this.reconnects[exchange]||0)+1; this.reconnects[exchange]=n;
     const delay=Math.min(RECONNECT_MAX_MS,RECONNECT_BASE_MS*2**Math.min(n-1,6));
     const jitter=Math.floor(Math.random()*Math.max(1,delay/4));
-    await this.ctx.storage.setAlarm(timeNow()+delay+jitter);
+    this.reconnectAt[exchange]=timeNow()+delay+jitter;
+    await this.ctx.storage.setAlarm(Math.min(this.reconnectAt[exchange],timeNow()+ALARM_INTERVAL_MS));
   }
   onMessage(exchange,data){
     try{
+      this.rollBudgetDay();
+      this.budget.incoming_messages++;
+      if(this.budget.incoming_messages>=MESSAGE_STOP_THRESHOLD){
+        this.budget.stop_reason="daily_websocket_message_limit";
+        void this.stopForBudget("daily_websocket_message_limit");
+        return;
+      }
+      if(this.budget.incoming_messages%512===0) void this.persistBudget().catch(()=>{this.failures.budget_persist=(this.failures.budget_persist||0)+1;});
       if(typeof data!=="string") {
         if(data instanceof ArrayBuffer) data=new TextDecoder().decode(data);
         else return;
@@ -352,7 +443,11 @@ export class ScannerDO {
         try{ws.close(1012,"scheduled 14m socket rotation");}catch{}
         continue;
       }
-      if(!ws||ws.readyState!==WebSocket.OPEN) { this.sockets.delete(ex); await this.connect(ex); continue; }
+      if(!ws||ws.readyState!==WebSocket.OPEN) {
+        this.sockets.delete(ex);
+        if(now>=(this.reconnectAt[ex]||0)){this.reconnectAt[ex]=0;await this.connect(ex);}
+        continue;
+      }
       const feed=this.feed[ex]||{};
       if(now-(feed.last_ping_ms||0)>=(feed.ping_ms||25000)) {
         try {
@@ -371,12 +466,17 @@ export class ScannerDO {
       const idx=key.indexOf(":"); const ex=key.slice(0,idx),native=key.slice(idx+1);
       if(byExchange[ex]) byExchange[ex][native]={candles:bars.slice(-25),recent_ids:(this.recentTradeIds.get(key)||[]).slice(-32)};
     }
+    const totalBytes=Object.values(byExchange).reduce((sum,value)=>sum+new TextEncoder().encode(JSON.stringify(value)).byteLength,0);
+    this.budget.cache_bytes=totalBytes;
+    if(totalBytes>MAX_CACHE_BYTES)throw new Error("scanner cache exceeds Free resource ceiling");
     const now=timeNow();
     for(const ex of EXCHANGES) {
       const payload=JSON.stringify(byExchange[ex]);
       this.ctx.storage.sql.exec("INSERT INTO scanner_cache(exchange,version,payload,updated_ms) VALUES(?,?,?,?) ON CONFLICT(exchange) DO UPDATE SET version=excluded.version,payload=excluded.payload,updated_ms=excluded.updated_ms",ex,CACHE_VERSION,payload,now);
     }
     this.lastFlush=now;
+    this.budget.cache_flushes++;
+    await this.persistBudget();
   }
   async evaluateBucket(now=timeNow()){
     const bucket=Math.floor(now/STEP_MS);
@@ -412,7 +512,10 @@ export class ScannerDO {
   async alarm(){
     await this.ready;
     if(!this.enabled||this.stopped)return;
+    this.rollBudgetDay();
+    this.budget.alarm_count++;
     try {
+      if(await this.enforceBudget())return;
       await this.pingAndRefresh();
       if(timeNow()-this.lastFlush>=CACHE_FLUSH_MS) await this.flushCache();
       if(timeNow()%STEP_MS<60_000) await this.evaluateBucket();
@@ -422,8 +525,14 @@ export class ScannerDO {
           try{this.sockets.get(ex)?.close(1012,"stale feed");}catch{}
         }
       }
-    } catch { this.failures.alarm=(this.failures.alarm||0)+1; }
-    await this.ctx.storage.setAlarm(timeNow()+10_000);
+    } catch(e) {
+      this.failures.alarm=(this.failures.alarm||0)+1;
+      if(String(e?.message||e).includes("Free resource ceiling")){
+        await this.stopForBudget("daily_cache_size_limit"); return;
+      }
+    }
+    await this.persistBudget();
+    await this.ctx.storage.setAlarm(timeNow()+ALARM_INTERVAL_MS);
   }
 }
 
