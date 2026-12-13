@@ -1,3 +1,5 @@
+<!-- Standing workflow: read AGENTS.md before resuming. CLAUDE.md and GEMINI.md point to the same instructions. This is a documentation-only update. -->
+
 # Rupaiyya scanner handoff — 2026-12-13
 
 ## Six-exchange Durable Object shadow scanner
