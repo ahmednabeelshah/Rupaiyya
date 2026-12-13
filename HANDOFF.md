@@ -2,18 +2,58 @@
 
 ## Six-exchange Durable Object shadow scanner
 
-Current work is on the isolated branch `feat/cloudflare-do-six-exchange-scanner-20261213`, draft PR #25. It adds Binance, Bitget, Gate, KuCoin, MEXC and OKX perpetual-market discovery and trade adapters, uncapped eligible-market subscriptions, gap-aware 5-minute candles, SQLite-backed candle checkpoints, global candidate ranking/dedup, exact symbol pause handling, and an atomic Supabase publication RPC. It does not touch or stop the existing Binance scanner or workflow; no real-order code exists.
+Work remains isolated on branch `feat/cloudflare-do-six-exchange-scanner-20261213`, draft PR #25. The canary is live on Workers Free; the account owner supplied dashboard screenshots showing Free plan and no registered payment method. No paid plan, payment details, Vincent service, or existing Binance scanner/workflow was changed.
 
-### Free-plan guardrails and observed usage
+- Worker: `rupaiyya-six-exchange-scanner-canary`
+- Active source deployment: `346eafe5a6554662a31b1bbc0ff70070` (2026-12-13 10:45:21 UTC; content-only deployment, preserving settings and secret values)
+- Durable Object namespace: `31529c5b1e4b4ba9bc78a208aa34322e`
+- Schedule: hourly at minute 0; runtime remains guarded by persisted daily limits.
+- `SCANNER_ENABLED=true`; `PUBLISH_ENABLED=false`. Existing private control-token and Supabase publishable-key bindings are still present. No signal-writing service-role key was introduced.
+- Local tests: `npm test` 26/26 passed. Node syntax checks passed. GitHub Actions for commit `955685d3b5459b5c905b14b8de6d61828553aa47` passed: runs `49098925771` (six-exchange) and `49098925779` (existing five-minute scanner regression).
 
-The account owner provided Cloudflare dashboard screenshots showing Workers Free and no payment method. Cloudflare's subscription endpoint still returns HTTP 403 to this connector. I verified the Cloudflare dashboard directly: at the time of the check on Dec 13, shared Workers usage over the prior 24 hours was 986 requests and about 1.01k invocations. Shared Durable Object usage for Dec 13 was 206 DO requests, 0.563 GB-sec duration, 302 SQLite rows written, 0 rows read, and 69.63 kB SQLite storage across Vincent's two namespaces. `VincentRunRegistry`: 185 requests, 0.55 GB-sec, 45.06 kB. `VincentGpuJournal`: 21 requests, 0.013 GB-sec, 24.58 kB. These figures are a point-in-time baseline, not a future quota guarantee.
+The scanner implements Binance, Bitget, Gate, KuCoin, MEXC and OKX discovery/trade adapters, untruncated market subscription batching, directional-flow candles, gap-aware candle checkpoints, reconnection, global candidate ranking/deduplication, strict quality gates and Supabase publication fail-closed behavior. No order endpoint exists.
 
-New local ceilings: two active hours per UTC day at 128 MB (about 921.6 GB-s/day), auto-stop at 990,000 received messages (10,000 below the 1,000,000 ceiling; about 49,500 request-equivalents at 20 messages/request), a 256 MiB cache cap, 15-second alarm cadence, and a one-hour schedule. This reserves roughly half the 100,000/day Free DO request allowance, over 90% of the 13,000/day duration allowance, 95% of 5 GB storage, and over 96% of 100,000 SQLite writes for other account services. Estimated scanner storage writes remain below 4,000/day. These are scanner-local caps, not an account-wide circuit breaker; the point-in-time baseline indicates low shared use. Cloudflare Free does not silently upgrade to Paid, but shared quota exhaustion can still affect other Workers. Monitor live dashboard totals during shadow observation.
+## Live feed and candle results
 
-### Supabase boundary
+Authenticated SQLite status snapshot at **2026-12-13 10:44:28 UTC** (the last captured full feed snapshot):
 
-Shadow reads can use the existing project publishable key and remain subject to RLS. The active RLS policy exposes `pulse` but not `scalp_5m_params` or `weekly_ai_committee`, so public-key reads do not retrieve those protected settings. Do not broaden RLS. Signal publication is disabled and requires the existing service-role secret plus the additive SQL migration. Cloudflare's Rupaiyya Workers do not currently expose a `SUPABASE_SECRET_KEY` binding; the secret cannot be retrieved from existing secret bindings. Do not enable publishing until this is securely provisioned and the migration is applied. The new Worker has not been deployed or started; no exchange or Worker-to-Supabase live test has occurred.
+| Exchange | Eligible markets discovered | Inventory result | Live socket | Subscription / data |
+|---|---:|---|---|---|
+| Binance | 0 | HTTP 403 | disconnected | unavailable |
+| Bitget | 0 | HTTP 403 | disconnected | unavailable |
+| Gate | 1,019 | OK | connected | 1,019 acknowledged, but status reports only 50 subscribed and incomplete |
+| KuCoin | 709 | HTTP 429 on refresh | disconnected | close code 1011; 7 reconnect attempts; incomplete |
+| MEXC | 1,103 | OK | connected | 1,103 acknowledged, but status reports only 1 subscribed and incomplete |
+| OKX | 542 | OK | connected | 542 acknowledged, but status reports only 50 subscribed and incomplete |
 
-### Tests and next action
+The market totals are per-exchange inventory counts and can include the same underlying coin on multiple venues. They are not a count of globally deduplicated coins. Three of six sockets were connected at snapshot time, but their subscription-completion fields were false/inconsistent; therefore full feed coverage is **not verified**. Binance, Bitget and KuCoin remain blocked by the observed 403/429/socket failure. Do not promote the canary or stop the legacy Binance scanner.
 
-`npm test` passes 24/24 locally; Node syntax checks pass. GitHub Actions runs `49096185916` and `49096185882` passed on the previous resource-guard revision; the private status-snapshot row is the current CI delta. The canary Worker `rupaiyya-six-exchange-scanner-canary` is deployed with a SQLite DO namespace `31529c5b1e4b4ba9bc78a208aa34322e`, `SCANNER_ENABLED=true`, and `PUBLISH_ENABLED=false`. It has the existing Supabase publishable key for RLS-limited reads and an automatically generated private control token. A temporary `*/5 * * * *` trigger is configured to start the first shadow run; at the last check the Durable Object namespace still had no instantiated object, so live exchange and Supabase API execution are not yet verified. Minute-level private SQLite status snapshots are being added so exchange subscription acknowledgements, market counts, reconnects, cache series and resource counters can be verified via the authenticated Cloudflare admin SQL endpoint without exposing the Worker control token or adding an unauthenticated status route. Do not change public RLS. Publication remains off until the existing service-role secret is securely bound and the reviewed SQL migration is applied. Keep Binance operational throughout shadow observation and until all six feeds, acknowledgements, reconnection, cache restoration, coverage, duplicate prevention, and shared resource use are verified.
+The SQLite candle cache contained **957 series / 641,788 bytes**: Gate 481,376 bytes, OKX 159,779 bytes, KuCoin 627 bytes, and 2-byte empty payloads for Binance, Bitget and MEXC. Thus persisted market data was observed for Gate and OKX; the other exchanges did not show a meaningful candle cache. Cache data was persisted, but a live restart-and-restore check of the complete cache has not yet been verified.
+
+The RLS-limited Supabase read succeeded; `supabase_shadow_read_at` was populated at the snapshot. It only confirms the existing publishable-key read path and exposed RLS data. Supabase signal writes are disabled, and no signal was published.
+
+## Actual resource use and safeguards
+
+Cloudflare Durable Object Metrics for this namespace (Dec 13, last-24-hour view) showed:
+
+- 131 requests, 0 errors: 103 alarms, 21 HTTP and 7 RPC.
+- 220 GB-sec billable duration.
+- 253k inbound non-hibernatable WebSocket messages and 1k outbound messages.
+- P99 memory 47.81 MB (P50 18.72 MB); P99 CPU time 607 microseconds.
+- 289 SQLite rows read and 833 written. The dashboard displayed 0 B total storage while the private SQLite snapshot measured 641,788 bytes of candle payload; the storage figures do not reconcile, so use the SQL payload count as the observed application-cache footprint and investigate the dashboard discrepancy before scaling.
+- The Workers observability usage endpoint recorded 96 canary Worker events through 10:44 UTC. These are telemetry event counts, not the Durable Object request total above.
+
+At 10:44 UTC the persisted scanner guard reported 1,632,691 active milliseconds today (27.2 minutes), 216,683 counted incoming messages, 96 alarms and 641,788 cache bytes. Its counters differ slightly from Cloudflare's separately sampled WebSocket chart. The deployment enforces 2 active hours/day, automatic message stop at 900,000 (hard ceiling 1,000,000), 4,000 alarms/day and a 256 MiB cache ceiling. Its request-planning proxy tops out at approximately 50,440 request-equivalents/day (900,000/20 + 4,000 alarms + 1,440 scheduled invocations); this is a conservative local estimate, not Cloudflare's billed request count. The 2-hour guard corresponds to 921.6 GB-sec at a 128 MiB allocation, below the 13,000 GB-sec/day Free DO allowance, and reserves the rest for existing account services. The temporary minutely trigger used during startup verification has been returned to the hourly schedule.
+
+The API cannot inspect account billing subscriptions (HTTP 403), but the owner-provided dashboard screenshots establish Free/no payment method. Shared account usage was not treated as a guaranteed quota forecast. Do not enable paid services or add billing details.
+
+## Remaining blockers and next steps
+
+1. Diagnose exchange HTTP 403/429 causes and KuCoin 1011 reconnect failures without bypassing exchange controls.
+2. Fix subscription state reporting/progression and prove every eligible instrument is acknowledged on every supported feed. Add bounded, exchange-specific subscription pacing where necessary.
+3. Reconcile the SQLite namespace dashboard's 0 B storage display with the measured 641,788-byte payload.
+4. Run a controlled object restart and verify restored candle coverage, then observe reconnection and all six feeds under Free limits.
+5. Keep `PUBLISH_ENABLED=false`; current RLS does not expose protected scanner configuration, and publication requires the already-reviewed additive migration and an authorized service-role binding. Do not broaden RLS or publish signals during shadow verification.
+6. Keep the existing Binance scanner and workflow enabled until complete shadow verification (feed completeness, reconnects, cache restore, ranking/dedup and shared resource use) succeeds.
+
+No paid service or payment method was activated. No real signal or trade was submitted.
