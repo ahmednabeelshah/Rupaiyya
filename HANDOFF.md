@@ -70,3 +70,9 @@ Read-only Cloudflare Durable Object SQL query against the existing canary object
 - PR head `13953bb5c469d306a53a06c5de89fbf0bbaf5ae2`: six-exchange Actions run `49100703792` and legacy five-minute scanner regression `49100703795` both completed successfully.
 
 No restart, exchange restriction workaround, production-scanner change, Supabase write, signal publication, or deployment was attempted. Continuous five-minute full-universe coverage is **not sustainable or verified** under observed Free-plan traffic and the current per-day scanner runtime/message caps. A controlled restore test and all feed blockers remain open.
+
+## Follow-up source work
+
+The branch now consumes final Binance five-minute kline bars with native total and taker-buy volume; malformed or provisional bars fail closed. Inventory HTTP 403 backs off for one hour; HTTP 429 honors bounded Retry-After (or 15 minutes). KuCoin public-token 429 also delays reconnection. Messages from replaced sockets no longer update live feed state. The new focused cooldown regression and prior scanner suite pass locally (28 tests). These changes are **source only** and have not been deployed.
+
+The previously measured 900,033 messages in 59.8 active minutes imply approximately 21.7 million messages per 24 hours if that earlier trade-stream load continued. This is a scenario projection, not a post-change benchmark or a Cloudflare billed request total. Binance inventory was unavailable during that run, so its candle optimization has no measured reduction yet. The remaining five venues' documented candle feeds do not establish a trustworthy taker-buy volume field; their native trade data remains necessary for the current directional quality rule. Do not increase daily guards or promote the canary based on this projection. Discovery 403, complete subscriptions and continuous Free-plan feasibility remain unresolved.
