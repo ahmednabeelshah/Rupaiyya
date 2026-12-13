@@ -311,7 +311,8 @@ export class ScannerDO {
       });
       ws.addEventListener("error",()=>{this.feed[exchange].last_error="socket_error";});
       ws.addEventListener("close",event=>{
-        if(this.sockets.get(exchange)===ws)this.sockets.delete(exchange);
+        if(this.sockets.get(exchange)!==ws) return;
+        this.sockets.delete(exchange);
         if(this.feed[exchange]) {
           this.feed[exchange].connected=false;
           this.feed[exchange].last_close_code=Number(event.code)||0;
@@ -381,7 +382,7 @@ export class ScannerDO {
     let ids=[];
     if(exchange==="BINANCE"&&raw?.result===null&&raw?.id!==undefined)
       ids=feed.pendingById.get(String(raw.id))||[];
-    else if(exchange==="BITGET"&&raw?.event==="subscribe"&&raw?.code==="0")
+    else if(exchange==="BITGET"&&raw?.event==="subscribe"&&(raw.code==null||String(raw.code)==="0"))
       ids=[raw?.arg?.symbol||raw?.arg?.instId].filter(Boolean);
     else if(exchange==="GATE"&&raw?.event==="subscribe"&&raw?.result?.status==="success")
       ids=feed.pendingById.get(String(raw.id))||[];
@@ -397,6 +398,7 @@ export class ScannerDO {
     if(feed.expected?.size===feed.acked?.size) feed.subscribed_ack=true;
   }
   async failSocket(exchange,ws,error){
+    if(this.sockets.get(exchange)!==ws) return;
     this.feed[exchange].last_error=String(error?.message||error).slice(0,160);
     try{ws.close(1011,"subscription failure");}catch{}
   }
@@ -551,12 +553,14 @@ export class ScannerDO {
       const idx=key.indexOf(":"); const ex=key.slice(0,idx),native=key.slice(idx+1);
       if(byExchange[ex]) byExchange[ex][native]={candles:bars.slice(-25),recent_ids:(this.recentTradeIds.get(key)||[]).slice(-32)};
     }
-    const totalBytes=Object.values(byExchange).reduce((sum,value)=>sum+new TextEncoder().encode(JSON.stringify(value)).byteLength,0);
+    const payloads=Object.fromEntries(EXCHANGES.map(ex=>[ex,JSON.stringify(byExchange[ex])]));
+    const encoder=new TextEncoder();
+    const totalBytes=Object.values(payloads).reduce((sum,payload)=>sum+encoder.encode(payload).byteLength,0);
     this.budget.cache_bytes=totalBytes;
     if(totalBytes>MAX_CACHE_BYTES)throw new Error("scanner cache exceeds Free resource ceiling");
     const now=timeNow();
     for(const ex of EXCHANGES) {
-      const payload=JSON.stringify(byExchange[ex]);
+      const payload=payloads[ex];
       this.ctx.storage.sql.exec("INSERT INTO scanner_cache(exchange,version,payload,updated_ms) VALUES(?,?,?,?) ON CONFLICT(exchange) DO UPDATE SET version=excluded.version,payload=excluded.payload,updated_ms=excluded.updated_ms",ex,CACHE_VERSION,payload,now);
     }
     this.lastFlush=now;

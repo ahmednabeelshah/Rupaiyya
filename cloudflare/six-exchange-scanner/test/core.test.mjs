@@ -148,3 +148,16 @@ test("pause controls exclude exact canonical or native identities without fuzzy 
   assert.equal(result.paused,2);
   assert.equal(filterPausedMarkets(markets,new Set(["BTC"])).active.length,2);
 });
+
+test("preserves all directional trades in a batched Gate frame",()=>{
+  const rows=normalizeTrades("GATE",{result:[
+    {contract:"BTC_USDT",create_time_ms:NOW,price:"10",size:"2",id:1},
+    {contract:"BTC_USDT",create_time_ms:NOW,price:"11",size:"-3",id:2}
+  ]});
+  assert.deepEqual(rows.map(({side,size})=>[side,size]),[["buy",2],["sell",3]]);
+});
+
+test("requests the KuCoin acknowledgement required by subscription pacing",()=>{
+  const [message]=subscriptionMessages("KUCOIN",[{native:"XBTUSDTM"}]);
+  assert.equal(JSON.parse(message).response,true);
+});

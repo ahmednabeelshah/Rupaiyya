@@ -114,7 +114,6 @@ function record(exchange, native, ts, side, price, size, tradeId) {
       !finitePositive(size) || !["buy","sell"].includes(side)) return null;
   return { exchange, native, ts, side, price, size, trade_id:tradeId==null?null:String(tradeId) };
 }
-function firstObject(x) { return Array.isArray(x) ? x[0] : x; }
 export function normalizeTrades(exchange, raw) {
   const out=[];
   try {
@@ -128,12 +127,15 @@ export function normalizeTrades(exchange, raw) {
           d.side || d.S,d.price || d.p,d.size || d.v,d.i??d.tradeId??d.trade_id); if(r) out.push(r);
       }
     } else if (exchange==="GATE") {
-      const d=firstObject(raw?.result || raw?.data);
-      if (!d) return out;
-      const signed=Number(d.size);
-      const r=record(exchange,d.contract || raw?.contract || raw?.result?.contract,
-        Number(d.create_time_ms || d.time_ms || d.create_time*1000),
-        signed>0?"buy":"sell",d.price,Math.abs(signed),d.id); if(r) out.push(r);
+      const payload=raw?.result ?? raw?.data;
+      for(const d of (Array.isArray(payload)?payload:[payload])) {
+        if(!d) continue;
+        const signed=Number(d.size);
+        const r=record(exchange,d.contract||raw?.contract,
+          Number(d.create_time_ms||d.time_ms||d.create_time*1000),
+          signed>0?"buy":"sell",d.price,Math.abs(signed),d.id);
+        if(r) out.push(r);
+      }
     } else if (exchange==="KUCOIN") {
       const d=raw?.data || raw;
       const rawTs=Number(d.ts || d.time);
@@ -264,7 +266,7 @@ export function subscriptionMessages(exchange, markets) {
   if(exchange==="GATE") return chunk(markets.map(m=>m.native),50)
     .map((payload,i)=>JSON.stringify({time:Math.floor(Date.now()/1000),channel:"futures.trades",event:"subscribe",payload,id:i+1}));
   if(exchange==="KUCOIN") return markets.map(m=>JSON.stringify({id:crypto.randomUUID(),type:"subscribe",
-    topic:`/contractMarket/execution:${m.native}`,privateChannel:false,response:false}));
+    topic:`/contractMarket/execution:${m.native}`,privateChannel:false,response:true}));
   if(exchange==="MEXC") return markets.map(m=>JSON.stringify({method:"sub.deal",param:{symbol:m.native,reduce:false}}));
   if(exchange==="OKX") return chunk(markets.map(m=>({channel:"trades",instId:m.native})),50)
     .map(args=>JSON.stringify({op:"subscribe",args}));
