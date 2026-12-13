@@ -259,6 +259,21 @@ class TestScannerDiagnostics(Base):
         self.assertEqual(result["duplicate"], 1)
         self.assertEqual((fcm, telegram), (0, 0))
 
+    def test_failed_mirror_never_notifies_about_invisible_signal(self):
+        self.fs.fail = True
+        result, fcm, telegram = self.run_scan(self.candles(), publish=True)
+        self.assertEqual(result["verified_writes"], 1)
+        self.assertEqual(result["notifications_blocked_mirror"], 1)
+        self.assertEqual((fcm, telegram), (0, 0))
+        doc = self.sb.docs[("signals", "BTCUSDT_"+str(self.NOW//300000))]
+        self.assertTrue(doc["fs_pending"])
+
+    def test_missing_mirror_never_notifies_legacy_client(self):
+        scanner_5m.store = SignalStore(None, sb=self.sb)
+        result, fcm, telegram = self.run_scan(self.candles(), publish=True)
+        self.assertEqual(result["notifications_blocked_mirror"], 1)
+        self.assertEqual((fcm, telegram), (0, 0))
+
     def test_stale_gap_and_bad_taker_rejected(self):
         rows = self.candles()
         self.assertEqual(self.run_scan(rows[:-1])[0]["invalid_or_stale"], 1)
