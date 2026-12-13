@@ -178,8 +178,8 @@ def main():
     for venue,result in results.items():
         evidence=result.pop("evidence",[])
         if evidence:
-            sbdocs.write("scanner_5m_venue_diagnostics",f"{venue}_{now//BAR_MS}",
-                         {"venue":venue,"mode":"DIAGNOSTIC_ONLY","evidence":evidence},False)
+            sbdocs.write("app_state",f"scanner_5m_venue_diagnostics_{venue.lower()}",
+                         {"venue":venue,"mode":"DIAGNOSTIC_ONLY","bar_bucket":now//BAR_MS,"evidence":evidence},False)
     payload={"mode":"DIAGNOSTIC_ONLY","updated_at":int(time.time()),"venues":results}
     sbdocs.write("app_state","scanner_5m_venue_coverage",payload,False)
     print("VENUE_COVERAGE",json.dumps({v:{k:x for k,x in r.items() if k!="inventory"} for v,r in results.items()},allow_nan=False))
