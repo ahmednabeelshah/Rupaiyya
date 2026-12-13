@@ -94,6 +94,23 @@ jobs:
             git diff --cached --quiet || (git commit -m "chore: keep-alive" && git push)
           fi
 
+  venue-coverage-diagnostics:
+    needs: quota-guard
+    if: needs.quota-guard.outputs.allowed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Discover native markets and inspect genuine directional flow
+        env:
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+        run: python scanner_5m_venue_adapters.py
+
   composite-paper-alerts:
     needs: [quota-guard, run-scanner, composite_paper_refresh]
     if: needs.quota-guard.outputs.allowed == 'true'
