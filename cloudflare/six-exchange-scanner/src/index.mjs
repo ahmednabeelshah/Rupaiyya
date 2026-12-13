@@ -55,15 +55,30 @@ function exchangeRest(exchange) {
   if(!root) throw new Error("Unknown exchange");
   return root;
 }
-async function fetchInventory(exchange, nowMs) {
+export async function fetchInventory(exchange, nowMs) {
   const response=await fetch(exchangeRest(exchange),{headers:{"Accept":"application/json"},signal:AbortSignal.timeout(12000)});
-  if(!response.ok) throw new Error(exchange+" market discovery HTTP "+response.status);
+  if(!response.ok) {
+    const error=new Error(exchange+" market discovery HTTP "+response.status);
+    error.status=response.status;
+    const retry=Number(response.headers?.get("Retry-After"));
+    error.retryMs=response.status===429&&Number.isFinite(retry)&&retry>0
+      ?Math.min(retry*1000,60*60_000):response.status===429?15*60_000:
+        response.status===403?60*60_000:0;
+    throw error;
+  }
   return discoverMarkets(exchange,await response.json(),nowMs);
 }
 async function kucoinEndpoint() {
   const response=await fetch("https://api-futures.kucoin.com/api/v1/bullet-public",{method:"POST",
     headers:{"Accept":"application/json","Content-Type":"application/json"},body:"{}",signal:AbortSignal.timeout(8000)});
-  if(!response.ok) throw new Error("KuCoin public token HTTP "+response.status);
+  if(!response.ok) {
+    const error=new Error("KuCoin public token HTTP "+response.status);
+    if(response.status===429) {
+      const seconds=Number(response.headers?.get("Retry-After"));
+      error.retryMs=Number.isFinite(seconds)&&seconds>0?Math.min(seconds*1000,3600000):900000;
+    }
+    throw error;
+  }
   const body=await response.json();
   const data=body?.data, server=data?.instanceServers?.[0];
   if(body?.code!=="200000" || !data?.token || !server?.endpoint) throw new Error("KuCoin public token unavailable");
@@ -85,7 +100,7 @@ export class ScannerDO {
     this.markets=Object.fromEntries(EXCHANGES.map(x=>[x,[]]));
     this.byNative=Object.fromEntries(EXCHANGES.map(x=>[x,new Map()]));
     this.candles=new Map(); this.latest=new Map(); this.recentTradeIds=new Map(); this.sockets=new Map();
-    this.feed={}; this.pausedCounts=Object.fromEntries(EXCHANGES.map(x=>[x,0])); this.inventoryOk=Object.fromEntries(EXCHANGES.map(x=>[x,false])); this.inventoryErrors={}; this.reconnects={}; this.reconnectAt={}; this.failures={}; this.lastRefresh=0; this.nextRefreshAt=0; this.inventoryRefreshFailures=0; this.lastFlush=0; this.supabaseReadAt=0;
+    this.feed={}; this.pausedCounts=Object.fromEntries(EXCHANGES.map(x=>[x,0])); this.inventoryOk=Object.fromEntries(EXCHANGES.map(x=>[x,false])); this.inventoryErrors={}; this.inventoryRetryAt={}; this.reconnects={}; this.reconnectAt={}; this.failures={}; this.lastRefresh=0; this.nextRefreshAt=0; this.inventoryRefreshFailures=0; this.lastFlush=0; this.supabaseReadAt=0;
     this.lastEvaluatedBucket=-1; this.startedAt=0; this.pausedSymbols=new Set(); this.initialized=false;
     this.budget={day:null,active_ms:0,running_since_ms:0,incoming_messages:0,alarm_count:0,
       cache_bytes:0,stop_reason:null,cache_flushes:0};
@@ -240,17 +255,20 @@ export class ScannerDO {
     const configuration=await readScannerConfiguration(this.env);
     this.supabaseReadAt=now;
     this.pausedSymbols=configuration.paused;
-    const inventories=await Promise.allSettled(EXCHANGES.map(x=>fetchInventory(x,now)));
+    const inventories=await Promise.allSettled(EXCHANGES.map(x=>
+      now<(this.inventoryRetryAt[x]||0)?Promise.reject(new Error(x+" inventory cooldown")):fetchInventory(x,now)));
     let failed=false;
     for(let i=0;i<EXCHANGES.length;i++){
       const ex=EXCHANGES[i],r=inventories[i];
       if(r.status!=="fulfilled") {
         this.inventoryOk[ex]=false;
         this.inventoryErrors[ex]=String(r.reason?.message||r.reason||"inventory request failed").slice(0,160);
+        if(r.reason?.retryMs) this.inventoryRetryAt[ex]=now+r.reason.retryMs;
         this.failures["inventory_"+ex]=(this.failures["inventory_"+ex]||0)+1;
         failed=true; continue;
       }
       this.inventoryErrors[ex]=null;
+      this.inventoryRetryAt[ex]=0;
       this.inventoryOk[ex]=true;
       const filtered=filterPausedMarkets(r.value,this.pausedSymbols);
       this.pausedCounts[ex]=filtered.paused;
@@ -284,7 +302,10 @@ export class ScannerDO {
         this.feed[exchange].connected=true;
         this.subscribe(exchange,ws).catch(e=>this.failSocket(exchange,ws,e));
       });
-      ws.addEventListener("message",event=>this.onMessage(exchange,event.data));
+      ws.addEventListener("message",event=>{
+        if(this.sockets.get(exchange)===ws&&this.enabled&&!this.stopped)
+          this.onMessage(exchange,event.data);
+      });
       ws.addEventListener("error",()=>{this.feed[exchange].last_error="socket_error";});
       ws.addEventListener("close",event=>{
         if(this.sockets.get(exchange)===ws)this.sockets.delete(exchange);
@@ -295,7 +316,7 @@ export class ScannerDO {
         }
         if(this.enabled&&!this.stopped&&closeCodeRetry(event.code)) this.scheduleReconnect(exchange);
       });
-    } catch(e) { this.failures["connect_"+exchange]=(this.failures["connect_"+exchange]||0)+1; this.scheduleReconnect(exchange); }
+    } catch(e) { this.failures["connect_"+exchange]=(this.failures["connect_"+exchange]||0)+1; this.scheduleReconnect(exchange,e.retryMs||0); }
   }
   async subscribe(exchange,ws){
     const markets=this.markets[exchange]||[];
@@ -357,7 +378,7 @@ export class ScannerDO {
     let ids=[];
     if(exchange==="BINANCE"&&raw?.result===null&&raw?.id!==undefined)
       ids=feed.pendingById.get(String(raw.id))||[];
-    else if(exchange==="BITGET"&&raw?.event==="subscribe")
+    else if(exchange==="BITGET"&&raw?.event==="subscribe"&&raw?.code==="0")
       ids=[raw?.arg?.symbol||raw?.arg?.instId].filter(Boolean);
     else if(exchange==="GATE"&&raw?.event==="subscribe"&&raw?.result?.status==="success")
       ids=feed.pendingById.get(String(raw.id))||[];
@@ -376,11 +397,11 @@ export class ScannerDO {
     this.feed[exchange].last_error=String(error?.message||error).slice(0,160);
     try{ws.close(1011,"subscription failure");}catch{}
   }
-  async scheduleReconnect(exchange){
+  async scheduleReconnect(exchange,minDelay=0){
     const n=(this.reconnects[exchange]||0)+1; this.reconnects[exchange]=n;
     const delay=Math.min(RECONNECT_MAX_MS,RECONNECT_BASE_MS*2**Math.min(n-1,6));
     const jitter=Math.floor(Math.random()*Math.max(1,delay/4));
-    this.reconnectAt[exchange]=timeNow()+delay+jitter;
+    this.reconnectAt[exchange]=timeNow()+Math.max(delay+jitter,minDelay);
     await this.ctx.storage.setAlarm(Math.min(this.reconnectAt[exchange],timeNow()+ALARM_INTERVAL_MS));
   }
   onMessage(exchange,data){
