@@ -19,7 +19,9 @@ const ALARM_INTERVAL_MS=15_000;
 // hard ceilings; Free does not silently upgrade to paid service.
 const MAX_ACTIVE_MS_PER_DAY=2*60*60*1000;
 const MAX_INCOMING_MESSAGES_PER_DAY=1_000_000;
-const MESSAGE_STOP_THRESHOLD=MAX_INCOMING_MESSAGES_PER_DAY-10_000;
+const MESSAGE_STOP_THRESHOLD=900_000;
+const MAX_ALARMS_PER_DAY=4_000;
+const MAX_SCHEDULED_CONTROL_REQUESTS_PER_DAY=1_440;
 const MAX_CACHE_BYTES=256*1024*1024;
 const BUDGET_KEY="scanner_budget_v1";
 const MARKET_REFRESH_MS=15*60_000;
@@ -83,7 +85,7 @@ export class ScannerDO {
     this.markets=Object.fromEntries(EXCHANGES.map(x=>[x,[]]));
     this.byNative=Object.fromEntries(EXCHANGES.map(x=>[x,new Map()]));
     this.candles=new Map(); this.latest=new Map(); this.recentTradeIds=new Map(); this.sockets=new Map();
-    this.feed={}; this.pausedCounts=Object.fromEntries(EXCHANGES.map(x=>[x,0])); this.inventoryOk=Object.fromEntries(EXCHANGES.map(x=>[x,false])); this.reconnects={}; this.reconnectAt={}; this.failures={}; this.lastRefresh=0; this.lastFlush=0;
+    this.feed={}; this.pausedCounts=Object.fromEntries(EXCHANGES.map(x=>[x,0])); this.inventoryOk=Object.fromEntries(EXCHANGES.map(x=>[x,false])); this.inventoryErrors={}; this.reconnects={}; this.reconnectAt={}; this.failures={}; this.lastRefresh=0; this.nextRefreshAt=0; this.inventoryRefreshFailures=0; this.lastFlush=0; this.supabaseReadAt=0;
     this.lastEvaluatedBucket=-1; this.startedAt=0; this.pausedSymbols=new Set(); this.initialized=false;
     this.budget={day:null,active_ms:0,running_since_ms:0,incoming_messages:0,alarm_count:0,
       cache_bytes:0,stop_reason:null,cache_flushes:0};
@@ -120,6 +122,10 @@ export class ScannerDO {
     this.budget.cache_bytes=this.ctx.storage.sql.exec("SELECT payload FROM scanner_cache").toArray()
       .reduce((sum,row)=>sum+new TextEncoder().encode(row.payload||"").byteLength,0);
     if(this.budget.cache_bytes>MAX_CACHE_BYTES)this.budget.stop_reason="daily_cache_size_limit";
+    const savedStatus=this.ctx.storage.sql.exec("SELECT payload FROM scanner_status WHERE singleton=1").toArray()[0];
+    if(savedStatus) {
+      try { this.supabaseReadAt=JSON.parse(savedStatus.payload)?.supabase_shadow_read_at||0; } catch {}
+    }
     await this.persistBudget();
     this.initialized=true;
   }
@@ -155,6 +161,7 @@ export class ScannerDO {
     const active=this.activeMsToday();
     if(active>=MAX_ACTIVE_MS_PER_DAY){await this.stopForBudget("daily_runtime_limit");return true;}
     if(this.budget.incoming_messages>=MAX_INCOMING_MESSAGES_PER_DAY){await this.stopForBudget("daily_websocket_message_limit");return true;}
+    if(this.budget.alarm_count>=MAX_ALARMS_PER_DAY){await this.stopForBudget("daily_alarm_limit");return true;}
     return false;
   }
   async fetch(request) {
@@ -177,14 +184,22 @@ export class ScannerDO {
       publish_enabled:this.env.PUBLISH_ENABLED==="true",policy:ACTIVE_SIGNAL_POLICY,
       exchanges:Object.fromEntries(EXCHANGES.map(x=>[x,{markets:this.markets[x]?.length||0,
         connected:!!this.sockets.get(x),last_message_ms:this.feed[x]?.last_message_ms||null,
-        subscribed:this.feed[x]?.subscribed||0,reconnects:this.reconnects[x]||0,inventory_ok:this.inventoryOk[x]===true,paused:this.pausedCounts[x]||0,
-        acknowledged:this.feed[x]?.acked?.size||0,last_error:this.feed[x]?.last_error||null}])),
+        subscribed:this.feed[x]?.subscribed||0,subscription_expected:this.feed[x]?.expected?.size||this.markets[x]?.length||0,
+        subscription_cursor:this.feed[x]?.subscription_cursor||0,subscription_message_count:this.feed[x]?.subscription_message_count||0,
+        reconnects:this.reconnects[x]||0,inventory_ok:this.inventoryOk[x]===true,inventory_error:this.inventoryErrors[x]||null,
+        paused:this.pausedCounts[x]||0,acknowledged:this.feed[x]?.acked?.size||0,
+        subscription_complete:!!this.feed[x]?.subscribed_ack&&this.feed[x]?.subscribed===(this.markets[x]?.length||0)&&
+          this.feed[x]?.acked?.size===(this.markets[x]?.length||0),last_error:this.feed[x]?.last_error||null}])),
       cache_series:this.candles.size,paused_symbols:this.pausedSymbols.size,started_at:this.startedAt||null,
+      supabase_shadow_read_at:this.supabaseReadAt||null,
       resource_guard:{plan_target:"workers_free",utc_day:this.budget.day,active_ms_today:this.activeMsToday(),
         max_active_ms_per_day:MAX_ACTIVE_MS_PER_DAY,incoming_messages_today:this.budget.incoming_messages,
         max_incoming_messages_per_day:MAX_INCOMING_MESSAGES_PER_DAY,automatic_message_stop_at:MESSAGE_STOP_THRESHOLD,
         estimated_message_request_units:Math.ceil(this.budget.incoming_messages/20),
-        cache_bytes:this.budget.cache_bytes,max_cache_bytes:MAX_CACHE_BYTES,alarm_count_today:this.budget.alarm_count,
+        alarm_count_today:this.budget.alarm_count,max_alarms_per_day:MAX_ALARMS_PER_DAY,
+        estimated_total_request_units_upper_bound:Math.ceil(this.budget.incoming_messages/20)+this.budget.alarm_count+MAX_SCHEDULED_CONTROL_REQUESTS_PER_DAY,
+        control_request_bound_per_day:MAX_SCHEDULED_CONTROL_REQUESTS_PER_DAY,
+        cache_bytes:this.budget.cache_bytes,max_cache_bytes:MAX_CACHE_BYTES,
         cache_flushes_today:this.budget.cache_flushes,auto_stop_reason:this.budget.stop_reason}};
   }
   async start(){
@@ -221,14 +236,21 @@ export class ScannerDO {
   }
   async refreshMarkets(force=false){
     const now=timeNow();
-    if(!force&&now-this.lastRefresh<MARKET_REFRESH_MS) return;
+    if(!force&&now<this.nextRefreshAt) return;
     const configuration=await readScannerConfiguration(this.env);
+    this.supabaseReadAt=now;
     this.pausedSymbols=configuration.paused;
     const inventories=await Promise.allSettled(EXCHANGES.map(x=>fetchInventory(x,now)));
     let failed=false;
     for(let i=0;i<EXCHANGES.length;i++){
       const ex=EXCHANGES[i],r=inventories[i];
-      if(r.status!=="fulfilled") { this.inventoryOk[ex]=false; this.failures["inventory_"+ex]=(this.failures["inventory_"+ex]||0)+1; failed=true; continue; }
+      if(r.status!=="fulfilled") {
+        this.inventoryOk[ex]=false;
+        this.inventoryErrors[ex]=String(r.reason?.message||r.reason||"inventory request failed").slice(0,160);
+        this.failures["inventory_"+ex]=(this.failures["inventory_"+ex]||0)+1;
+        failed=true; continue;
+      }
+      this.inventoryErrors[ex]=null;
       this.inventoryOk[ex]=true;
       const filtered=filterPausedMarkets(r.value,this.pausedSymbols);
       this.pausedCounts[ex]=filtered.paused;
@@ -239,7 +261,14 @@ export class ScannerDO {
     for(const key of this.candles.keys()) if(!activeKeys.has(key)) this.candles.delete(key);
     for(const key of this.latest.keys()) if(!activeKeys.has(key)) this.latest.delete(key);
     for(const key of this.recentTradeIds.keys()) if(!activeKeys.has(key)) this.recentTradeIds.delete(key);
-    if(!failed) this.lastRefresh=now;
+    this.lastRefresh=now;
+    if(failed) {
+      this.inventoryRefreshFailures++;
+      this.nextRefreshAt=now+Math.min(MARKET_REFRESH_MS,60_000*2**Math.min(this.inventoryRefreshFailures-1,4));
+    } else {
+      this.inventoryRefreshFailures=0;
+      this.nextRefreshAt=now+MARKET_REFRESH_MS;
+    }
   }
   async connect(exchange){
     if(!this.enabled||this.stopped||this.sockets.get(exchange)) return;
@@ -273,7 +302,10 @@ export class ScannerDO {
     feed.pendingById=new Map();
     feed.pendingMexc=[];
     let subscribed=0;
-    for(const msg of messages){
+    feed.subscription_cursor=0;
+    feed.subscription_message_count=messages.length;
+    for(let messageIndex=0;messageIndex<messages.length;messageIndex++){
+      const msg=messages[messageIndex];
       if(this.sockets.get(exchange)!==ws||ws.readyState!==WebSocket.OPEN) return;
       const parsed=JSON.parse(msg);
       let nativeIds=[];
@@ -294,12 +326,13 @@ export class ScannerDO {
       // subscription at a time to associate success/failure with the correct market.
       const waitFor=exchange==="MEXC"?[nativeIds[0]]:nativeIds;
       await this.waitForAcks(exchange,waitFor,ws,8000);
+      feed.subscription_cursor=messageIndex+1;
       const delay=exchange==="BINANCE"?250:exchange==="OKX"||exchange==="BITGET"?350:
         exchange==="GATE"?100:exchange==="MEXC"?25:10;
       await new Promise(resolve=>setTimeout(resolve,delay));
     }
     feed.subscribed=subscribed;
-    if(feed.expected.size!==feed.subscribed||feed.expected.size!==feed.acked.size)
+    if(feed.expected.size!==feed.subscribed||feed.expected.size!==feed.acked.size||feed.subscription_cursor!==feed.subscription_message_count)
       throw new Error("exchange subscription coverage mismatch");
     feed.subscribed_ack=true;
   }
@@ -415,7 +448,7 @@ export class ScannerDO {
   }
   async pingAndRefresh(){
     const now=timeNow();
-    if(now-this.lastRefresh>=MARKET_REFRESH_MS) {
+    if(now>=this.nextRefreshAt) {
       const old=Object.fromEntries(EXCHANGES.map(x=>[x,new Set(this.markets[x].map(m=>m.native))]));
       await this.refreshMarkets();
       for(const ex of EXCHANGES) {
@@ -485,6 +518,7 @@ export class ScannerDO {
     const bucket=Math.floor(now/STEP_MS);
     if(bucket<=this.lastEvaluatedBucket) return;
     const config=await readScannerConfiguration(this.env);
+    this.supabaseReadAt=timeNow();
     this.pausedSymbols=config.paused;
     const params=validateParams({...DEFAULT_PARAMS,...config.params});
     const candidates=[];
