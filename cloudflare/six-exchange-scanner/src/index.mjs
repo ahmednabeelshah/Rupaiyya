@@ -20,6 +20,7 @@ const ALARM_INTERVAL_MS=15_000;
 const MAX_ACTIVE_MS_PER_DAY=2*60*60*1000;
 const MAX_INCOMING_MESSAGES_PER_DAY=1_000_000;
 const MESSAGE_STOP_THRESHOLD=900_000;
+const EXCHANGE_MESSAGE_STOP=150_000;
 const MAX_ALARMS_PER_DAY=4_000;
 const MAX_SCHEDULED_CONTROL_REQUESTS_PER_DAY=1_440;
 const MAX_CACHE_BYTES=256*1024*1024;
@@ -102,7 +103,7 @@ export class ScannerDO {
     this.candles=new Map(); this.latest=new Map(); this.recentTradeIds=new Map(); this.sockets=new Map();
     this.feed={}; this.pausedCounts=Object.fromEntries(EXCHANGES.map(x=>[x,0])); this.inventoryOk=Object.fromEntries(EXCHANGES.map(x=>[x,false])); this.inventoryErrors={}; this.inventoryRetryAt={}; this.reconnects={}; this.reconnectAt={}; this.failures={}; this.lastRefresh=0; this.nextRefreshAt=0; this.inventoryRefreshFailures=0; this.lastFlush=0; this.supabaseReadAt=0;
     this.lastEvaluatedBucket=-1; this.startedAt=0; this.pausedSymbols=new Set(); this.initialized=false;
-    this.budget={day:null,active_ms:0,running_since_ms:0,incoming_messages:0,alarm_count:0,
+    this.budget={day:null,active_ms:0,running_since_ms:0,incoming_messages:0,incoming_by_exchange:{},alarm_count:0,
       cache_bytes:0,stop_reason:null,cache_flushes:0};
     this.stoppingForBudget=false;
     this.ready=this.ctx.blockConcurrencyWhile(async()=>{await this.initialize();});
@@ -148,7 +149,7 @@ export class ScannerDO {
   rollBudgetDay(now=timeNow()){
     const day=this.utcDay(now);
     if(this.budget.day===day) return;
-    this.budget={day,active_ms:0,running_since_ms:this.enabled?now:0,incoming_messages:0,
+    this.budget={day,active_ms:0,running_since_ms:this.enabled?now:0,incoming_messages:0,incoming_by_exchange:{},
       alarm_count:0,cache_bytes:this.budget.cache_bytes||0,stop_reason:null,cache_flushes:0};
   }
   activeMsToday(now=timeNow()){
@@ -201,7 +202,8 @@ export class ScannerDO {
         connected:!!this.sockets.get(x),last_message_ms:this.feed[x]?.last_message_ms||null,
         subscribed:this.feed[x]?.subscribed||0,subscription_expected:this.feed[x]?.expected?.size||this.markets[x]?.length||0,
         subscription_cursor:this.feed[x]?.subscription_cursor||0,subscription_message_count:this.feed[x]?.subscription_message_count||0,
-        reconnects:this.reconnects[x]||0,inventory_ok:this.inventoryOk[x]===true,inventory_error:this.inventoryErrors[x]||null,
+        reconnects:this.reconnects[x]||0,incoming_messages_today:this.budget.incoming_by_exchange?.[x]||0,
+        exchange_message_limit:EXCHANGE_MESSAGE_STOP,inventory_ok:this.inventoryOk[x]===true,inventory_error:this.inventoryErrors[x]||null,
         paused:this.pausedCounts[x]||0,acknowledged:this.feed[x]?.acked?.size||0,last_close_code:this.feed[x]?.last_close_code||null,
         subscription_complete:!!this.feed[x]?.subscribed_ack&&this.feed[x]?.subscribed===(this.markets[x]?.length||0)&&
           this.feed[x]?.acked?.size===(this.markets[x]?.length||0),last_error:this.feed[x]?.last_error||null}])),
@@ -289,7 +291,8 @@ export class ScannerDO {
     }
   }
   async connect(exchange){
-    if(!this.enabled||this.stopped||this.sockets.get(exchange)) return;
+    if(!this.enabled||this.stopped||this.sockets.get(exchange)||
+       (this.budget.incoming_by_exchange?.[exchange]||0)>=EXCHANGE_MESSAGE_STOP) return;
     try {
       const options=await socketUrl(exchange);
       const ws=new WebSocket(safeHost(options.url));
@@ -408,6 +411,15 @@ export class ScannerDO {
     try{
       this.rollBudgetDay();
       this.budget.incoming_messages++;
+      this.budget.incoming_by_exchange??={};
+      const venueMessages=(this.budget.incoming_by_exchange[exchange]||0)+1;
+      this.budget.incoming_by_exchange[exchange]=venueMessages;
+      if(venueMessages>=EXCHANGE_MESSAGE_STOP){
+        this.feed[exchange]={...(this.feed[exchange]||{}),subscribed_ack:false,last_error:"exchange_daily_message_limit"};
+        try{this.sockets.get(exchange)?.close(1000,"exchange daily message limit");}catch{}
+        void this.persistBudget();
+        return;
+      }
       if(this.budget.incoming_messages>=MESSAGE_STOP_THRESHOLD){
         this.budget.stop_reason="daily_websocket_message_limit";
         void this.stopForBudget("daily_websocket_message_limit");
@@ -505,7 +517,7 @@ export class ScannerDO {
     }
     for(const ex of EXCHANGES) {
       const ws=this.sockets.get(ex);
-      if(this.markets[ex].length===0) {
+      if(this.markets[ex].length===0||(this.budget.incoming_by_exchange?.[ex]||0)>=EXCHANGE_MESSAGE_STOP) {
         if(ws) try{ws.close(1012,"no eligible markets");}catch{}
         this.sockets.delete(ex);
         this.feed[ex]={connected:true,subscribed:0,subscribed_ack:true,acked:new Set()};
