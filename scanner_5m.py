@@ -2,6 +2,9 @@ import os
 import json
 import time
 import math
+import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import requests
 import sbdocs
@@ -34,7 +37,7 @@ TELEGRAM_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
 
 DEFAULT_PARAMS = {
-    "symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT", "AVAXUSDT", "LINKUSDT", "ADAUSDT", "SUIUSDT"],
+    "symbols": [],  # populated from exchange metadata; no fixed coin cap
     "tbr_long_min": 0.56,
     "tbr_short_max": 0.44,
     "vol_z_min": 1.5,
@@ -57,10 +60,13 @@ def _load_paused_symbols() -> set:
 
 def load_promoted_params():
     cfg = DEFAULT_PARAMS.copy()
-    cfg.update({k: v for k, v in store.read_params().items() if v is not None})
+    # Stored numeric configuration remains authoritative; an old ten-symbol list
+    # must not silently truncate the owner-requested dynamic universe.
+    cfg.update({k: v for k, v in store.read_params().items() if k != "symbols" and v is not None})
     paused = _load_paused_symbols()
-    if paused:
-        cfg["symbols"] = [s for s in cfg["symbols"] if str(s).upper() not in paused]
+    symbols, audit = discover_symbols(paused)
+    cfg["symbols"] = symbols
+    cfg["universe_audit"] = audit
     return cfg
 
 def send_telegram(text: str):
@@ -224,7 +230,103 @@ def manage_open_signals(tickers: dict):
 # 3. Scan only the latest fully closed Binance five-minute bar.
 STEP_MS = 300_000
 PROXY_HEADERS = {"x-region": "ap-northeast-1"}
-QUALITY_POLICY = "directional-confirmation-v1"
+QUALITY_POLICY = "directional-confirmation-all-active-v2"
+SCAN_WORKERS = 4
+SCAN_REQUESTS_PER_SECOND = 8
+SCAN_BUDGET_SECONDS = 140
+
+def discover_symbols(paused, now_ms=None):
+    """Discover native contract identities, not a curated coin list or alias map."""
+    now_ms = int(time.time()*1000) if now_ms is None else now_ms
+    r = requests.get(f"{BINANCE_FAPI}/fapi/v1/exchangeInfo",
+                     headers=PROXY_HEADERS, timeout=10)
+    r.raise_for_status()
+    body = r.json()
+    rows = body["symbols"]
+    if not isinstance(rows, list) or not rows:
+        raise RuntimeError("Exchange universe unavailable")
+    eligible = set()
+    audit = dict(metadata_contracts=len(rows), active_usdt_perpetual=0,
+                 paused=0, unsupported_identity=0, insufficient_listing_history=0,
+                 excluded_noncrypto=0, excluded_other_market=0)
+    first_bar = (now_ms//STEP_MS-24)*STEP_MS
+    for m in rows:
+        if not isinstance(m, dict):
+            raise RuntimeError("Invalid exchange metadata")
+        if not (m.get("status") == "TRADING" and m.get("contractType") == "PERPETUAL"
+                and m.get("quoteAsset") == "USDT" and m.get("marginAsset") == "USDT"):
+            audit["excluded_other_market"] += 1
+            continue
+        audit["active_usdt_perpetual"] += 1
+        if m.get("underlyingType") != "COIN":
+            audit["excluded_noncrypto"] += 1
+            continue
+        sym = m.get("symbol")
+        if not isinstance(sym, str) or not re.fullmatch(r"[A-Z0-9]{2,20}USDT", sym):
+            audit["unsupported_identity"] += 1
+            continue
+        if sym in paused:
+            audit["paused"] += 1
+            continue
+        onboard = m.get("onboardDate")
+        if type(onboard) is not int or onboard < 0 or onboard > first_bar:
+            audit["insufficient_listing_history"] += 1
+            continue
+        if sym in eligible:
+            raise RuntimeError("Duplicate native contract identity")
+        eligible.add(sym)
+    audit["eligible"] = len(eligible)
+    if not eligible and not audit["paused"]:
+        raise RuntimeError("No compatible active contract identities")
+    return sorted(eligible), audit
+
+
+def fetch_universe_bars(symbols, now_ms, dynamic):
+    """Read all eligible symbols within one closed-bar window; never silently truncate."""
+    if not dynamic:  # explicit fixture/diagnostic calls remain compatible
+        for sym in symbols:
+            yield sym, fetch_closed_bars(sym, now_ms)
+        return
+    lock = threading.Lock()
+    stopped = threading.Event()
+    next_request = [0.0]
+    remaining = ((now_ms//STEP_MS+1)*STEP_MS-now_ms)/1000
+    deadline = time.monotonic()+max(0, min(SCAN_BUDGET_SECONDS, remaining-12))
+    def work(sym):
+        with lock:
+            if stopped.is_set():
+                return ("RATE_LIMIT_STOP", None)
+            delay = max(0.0, next_request[0]-time.monotonic())
+            if time.monotonic()+delay+8 >= deadline:
+                return ("BUDGET_DEFERRED", None)
+            if delay:
+                time.sleep(delay)
+            next_request[0] = time.monotonic()+1/SCAN_REQUESTS_PER_SECOND
+        if stopped.is_set():
+            return ("RATE_LIMIT_STOP", None)
+        result = fetch_closed_bars(sym, now_ms)
+        if result[0] == "RATE_LIMIT_STOP":
+            stopped.set()
+        return result
+    with ThreadPoolExecutor(max_workers=SCAN_WORKERS) as pool:
+        for sym, result in zip(symbols, pool.map(work, symbols)):
+            yield sym, result
+
+
+def fetch_closed_bars(sym, now_ms):
+    try:
+        r = requests.get(f"{BINANCE_FAPI}/fapi/v1/klines",
+                         params={"symbol": sym, "interval": "5m", "limit": 25},
+                         headers=PROXY_HEADERS, timeout=8)
+        if r.status_code in (418, 429):
+            return ("RATE_LIMIT_STOP", None)
+        if r.status_code != 200:
+            return ("REQUEST_FAILED", None)
+        closed = closed_window(r.json(), now_ms)
+        return ("OK", closed) if closed is not None else ("INVALID_OR_STALE", None)
+    except (requests.RequestException, ValueError, TypeError):
+        return ("REQUEST_FAILED", None)
+
 COOLDOWN_BUCKETS = 6  # at most one scanner publication in 30 minutes
 MAX_ENTRY_DRIFT = 0.0015  # candidate policy, not calibrated profitability
 MAX_QUOTE_AGE_MS = 30_000
@@ -339,25 +441,23 @@ def scan_5m_signals(params: dict, publish=False, now_ms=None):
                  rejected_volume=0, rejected_taker_ratio=0, invalid_levels=0,
                  base_qualified=0, rejected_confirmation=0, qualified=0, ranked_out=0,
                  cooldown=0, rejected_quote=0, quality_policy=QUALITY_POLICY,
-                 signal_writes=0, verified_writes=0)
-    for sym in params["symbols"]:
+                 signal_writes=0, verified_writes=0, budget_deferred=0,
+                 rate_limit_stopped=0, universe=params.get("universe_audit", {}))
+    dynamic = "universe_audit" in params
+    symbols = params["symbols"]
+    if dynamic:
+        known = store.sb.read_many("signals", [f"{sym}_{bucket}" for sym in symbols])
+        todo = [sym for sym in symbols if f"{sym}_{bucket}" not in known]
+    else:
+        todo = [sym for sym in symbols if not store.exists(f"{sym}_{bucket}")]
+    stats["duplicate"] = len(symbols)-len(todo)
+    for sym, (fetch_status, closed) in fetch_universe_bars(todo, now_ms, dynamic):
         sig_id = f"{sym}_{bucket}"
-        if store.exists(sig_id):
-            stats["duplicate"] += 1
-            continue
-        try:
-            r = requests.get(f"{BINANCE_FAPI}/fapi/v1/klines",
-                             params={"symbol": sym, "interval": "5m", "limit": 25},
-                             headers=PROXY_HEADERS, timeout=8)
-            if r.status_code != 200:
-                stats["request_failed"] += 1
-                continue
-            closed = closed_window(r.json(), now_ms)
-        except (requests.RequestException, ValueError):
-            stats["request_failed"] += 1
-            continue
-        if closed is None:
-            stats["invalid_or_stale"] += 1
+        if fetch_status != "OK":
+            key = {"REQUEST_FAILED":"request_failed", "INVALID_OR_STALE":"invalid_or_stale",
+                   "RATE_LIMIT_STOP":"rate_limit_stopped", "BUDGET_DEFERRED":"budget_deferred"}[fetch_status]
+            stats[key] += 1
+            evidence.append({"symbol":sym, "decision":fetch_status})
             continue
         stats["scanned"] += 1
         last = closed[-1]
@@ -400,7 +500,7 @@ def scan_5m_signals(params: dict, publish=False, now_ms=None):
     if candidates:
         _, sym, sig_id, side, last_close, tbr, vol_z, bar_open, row = candidates[0]
         row["decision"] = "TOP_CANDIDATE"
-        if publish and (stats["request_failed"] or stats["invalid_or_stale"]):
+        if publish and any(stats[k] for k in ("request_failed", "invalid_or_stale", "rate_limit_stopped", "budget_deferred")):
             row["decision"] = "REJECT_PARTIAL_FEED"
         elif publish:
             # One candidate only. Do not fall through to weaker setups if blocked.
@@ -477,7 +577,7 @@ def main():
         stats = scan_5m_signals(params, publish=live)
         status = ("NO_ELIGIBLE_SYMBOLS" if stats["configured"] == 0 else
                   "NO_VALID_DATA" if stats["scanned"] == 0 and stats["duplicate"] == 0 else
-                  "PARTIAL_DATA" if stats["request_failed"] or stats["invalid_or_stale"] else
+                  "PARTIAL_DATA" if any(stats[k] for k in ("request_failed", "invalid_or_stale", "rate_limit_stopped", "budget_deferred")) else
                   "LIVE_SCAN_COMPLETE" if live else "DIAGNOSTIC_COMPLETE")
         health(status=status, last_attempt_at=now, completed_at=int(time.time()), source="BINANCE",
                publication_requested=requested_live, publication_enabled=live,
