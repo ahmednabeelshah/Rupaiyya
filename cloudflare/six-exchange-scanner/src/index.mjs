@@ -187,7 +187,7 @@ export class ScannerDO {
         subscribed:this.feed[x]?.subscribed||0,subscription_expected:this.feed[x]?.expected?.size||this.markets[x]?.length||0,
         subscription_cursor:this.feed[x]?.subscription_cursor||0,subscription_message_count:this.feed[x]?.subscription_message_count||0,
         reconnects:this.reconnects[x]||0,inventory_ok:this.inventoryOk[x]===true,inventory_error:this.inventoryErrors[x]||null,
-        paused:this.pausedCounts[x]||0,acknowledged:this.feed[x]?.acked?.size||0,
+        paused:this.pausedCounts[x]||0,acknowledged:this.feed[x]?.acked?.size||0,last_close_code:this.feed[x]?.last_close_code||null,
         subscription_complete:!!this.feed[x]?.subscribed_ack&&this.feed[x]?.subscribed===(this.markets[x]?.length||0)&&
           this.feed[x]?.acked?.size===(this.markets[x]?.length||0),last_error:this.feed[x]?.last_error||null}])),
       cache_series:this.candles.size,paused_symbols:this.pausedSymbols.size,started_at:this.startedAt||null,
@@ -288,7 +288,11 @@ export class ScannerDO {
       ws.addEventListener("error",()=>{this.feed[exchange].last_error="socket_error";});
       ws.addEventListener("close",event=>{
         if(this.sockets.get(exchange)===ws)this.sockets.delete(exchange);
-        if(this.feed[exchange]) this.feed[exchange].connected=false;
+        if(this.feed[exchange]) {
+          this.feed[exchange].connected=false;
+          this.feed[exchange].last_close_code=Number(event.code)||0;
+          if(event.code!==1000&&event.code!==1001)this.feed[exchange].last_error="socket_close_"+(Number(event.code)||0);
+        }
         if(this.enabled&&!this.stopped&&closeCodeRetry(event.code)) this.scheduleReconnect(exchange);
       });
     } catch(e) { this.failures["connect_"+exchange]=(this.failures["connect_"+exchange]||0)+1; this.scheduleReconnect(exchange); }
