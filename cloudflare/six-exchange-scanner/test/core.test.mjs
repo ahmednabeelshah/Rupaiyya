@@ -13,14 +13,14 @@ const fixtures={
     status:"TRADING",underlyingType:"COIN",contractType:"PERPETUAL",onboardDate:OLD},
     {symbol:"BTCUSDC",baseAsset:"BTC",quoteAsset:"USDC",marginAsset:"USDC",status:"TRADING",
       underlyingType:"COIN",contractType:"PERPETUAL",onboardDate:OLD}]},
-  BITGET:{data:[{symbol:"BTCUSDT",baseCoin:"BTC",quoteCoin:"USDT",settleCoin:"USDT",
-    symbolStatus:"normal",symbolType:"perpetual",launchTime:String(OLD)}]},
+  BITGET:{data:[{symbol:"BTCUSDT",baseCoin:"BTC",quoteCoin:"USDT",supportMarginCoins:["USDT"],
+    symbolStatus:"normal",symbolType:"perpetual",launchTime:""}]},
   GATE:[{name:"BTC_USDT",in_delisting:false,type:"direct",create_time:String(Math.floor(OLD/1000))}],
   KUCOIN:{data:[{symbol:"XBTUSDTM",baseCurrency:"XBT",quoteCurrency:"USDT",settleCurrency:"USDT",
     status:"Open",isInverse:false,expireDate:null,listingTime:String(OLD)}]},
   MEXC:{data:[{symbol:"BTC_USDT",baseCoin:"BTC",quoteCoin:"USDT",settleCoin:"USDT",
-    state:0,isInverse:0,launchTime:OLD}]},
-  OKX:{data:[{instId:"BTC-USDT-SWAP",baseCcy:"BTC",quoteCcy:"USDT",settleCcy:"USDT",
+    state:0}]},
+  OKX:{data:[{instId:"BTC-USDT-SWAP",instFamily:"BTC-USDT",baseCcy:"",quoteCcy:"",settleCcy:"USDT",
     state:"live",ctType:"linear",instType:"SWAP",listTime:String(OLD)}]},
 };
 test("discovers eligible linear USDT perpetuals from each exchange without a top-N cap",()=>{
@@ -33,6 +33,13 @@ test("rejects malformed and duplicate exchange inventories instead of truncating
   assert.throws(()=>discoverMarkets("OKX",{data:null},NOW),/inventory unavailable/);
   const raw={...fixtures.BINANCE,symbols:[fixtures.BINANCE.symbols[0],fixtures.BINANCE.symbols[0]]};
   assert.throws(()=>discoverMarkets("BINANCE",raw,NOW),/duplicate/);
+});
+test("accepts currently documented Bitget, MEXC and OKX live inventory schemas",()=>{
+  assert.equal(discoverMarkets("BITGET",fixtures.BITGET,NOW)[0].symbol,"BTCUSDT");
+  assert.equal(discoverMarkets("MEXC",fixtures.MEXC,NOW)[0].symbol,"BTCUSDT");
+  const okx=discoverMarkets("OKX",fixtures.OKX,NOW)[0];
+  assert.equal(okx.base,"BTC");
+  assert.equal(okx.symbol,"BTCUSDT");
 });
 test("parses native aggressive side for all six venue trade formats",()=>{
   const cases=[
