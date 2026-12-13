@@ -119,7 +119,7 @@ def _signal_push_data(sig_id, d, latest=None, quote_at=None, update=False):
         except (ValueError,TypeError):pass
     return result
 
-def push_fcm_signal(sig_id: str, sym: str, side: str, entry: float, sl: float, tp1: float, tp2: float, ttl: int):
+def push_fcm_signal(sig_id: str, sym: str, side: str, entry: float, sl: float, tp1: float, tp2: float, ttl: int, experimental=False):
     try:
         d={"symbol":sym,"side":side,"entry":entry,"sl":sl,"tp1":tp1,"tp2":tp2,
            "market_type":"FUTURES","created_at":int(time.time()*1000),"ttl_seconds":ttl}
@@ -131,6 +131,8 @@ def push_fcm_signal(sig_id: str, sym: str, side: str, entry: float, sl: float, t
         except Exception:pass
         data=_signal_push_data(sig_id,d,price,at)
         if data:
+            data["experimental"] = "true" if experimental else "false"
+            data["validation_status"] = "UNVALIDATED_TRIAL" if experimental else "VALIDATED"
             from firebase_admin import messaging
             messaging.send(messaging.Message(data=data,topic="signals",android=messaging.AndroidConfig(priority="high")))
     except Exception as e:print("FCM warn",type(e).__name__)
@@ -430,13 +432,13 @@ def closed_window(raw, now_ms):
         return None
 
 
-def scan_5m_signals(params: dict, publish=False, now_ms=None):
+def scan_5m_signals(params: dict, publish=False, now_ms=None, experimental=False, trial_expires_at=None):
     validate_params(params)
     now_ms = int(time.time()*1000) if now_ms is None else now_ms
     bucket = now_ms // STEP_MS
     evidence = []
     candidates = []
-    stats = dict(mode="LIVE" if publish else "DIAGNOSTIC", configured=len(params["symbols"]),
+    stats = dict(mode=("EXPERIMENTAL_LIVE" if experimental else "LIVE") if publish else "DIAGNOSTIC", configured=len(params["symbols"]),
                  scanned=0, request_failed=0, invalid_or_stale=0, duplicate=0,
                  rejected_volume=0, rejected_taker_ratio=0, invalid_levels=0,
                  base_qualified=0, rejected_confirmation=0, qualified=0, ranked_out=0,
@@ -502,6 +504,8 @@ def scan_5m_signals(params: dict, publish=False, now_ms=None):
         row["decision"] = "TOP_CANDIDATE"
         if publish and any(stats[k] for k in ("request_failed", "invalid_or_stale", "rate_limit_stopped", "budget_deferred")):
             row["decision"] = "REJECT_PARTIAL_FEED"
+        elif publish and experimental and (type(trial_expires_at) is not int or time.time() >= trial_expires_at):
+            row["decision"] = "TRIAL_EXPIRED"
         elif publish:
             # One candidate only. Do not fall through to weaker setups if blocked.
             if int(time.time()*1000)//STEP_MS != bucket:
@@ -525,6 +529,8 @@ def scan_5m_signals(params: dict, publish=False, now_ms=None):
                 else:
                     if int(time.time()*1000)//STEP_MS != bucket:
                         raise RuntimeError("5m reservation exceeded publication window")
+                    if experimental and time.time() >= trial_expires_at:
+                        raise RuntimeError("Experimental trial expired before publication")
                     created = datetime.now(timezone.utc)
                     payload = {
                         "signal_id": sig_id, "symbol": sym, "base": sym[:-4], "quote": "USDT",
@@ -537,6 +543,8 @@ def scan_5m_signals(params: dict, publish=False, now_ms=None):
                         "created_at": created, "expires_at": datetime.fromtimestamp(
                             created.timestamp()+params["ttl_seconds"], timezone.utc),
                         "signal_bar_open_ms": bar_open, "quality_policy": QUALITY_POLICY,
+                        "experimental": experimental, "validation_status": "UNVALIDATED_TRIAL" if experimental else "VALIDATED",
+                        "execution_mode": "SIGNAL_ONLY",
                     }
                     store.write_signal(sig_id, payload, merge=True)
                     stats["signal_writes"] += 1
@@ -545,12 +553,24 @@ def scan_5m_signals(params: dict, publish=False, now_ms=None):
                         raise RuntimeError("5m signal readback failed")
                     stats["verified_writes"] += 1
                     row["decision"] = "PUBLISHED"
-                    push_fcm_signal(sig_id,sym,side,entry,sl,tp1,tp2,int(params["ttl_seconds"]))
-                    send_telegram(f"⚡ <b>{side} {sym}</b> (5m)\nEntry: <code>{entry}</code>\nSL: <code>{sl}</code> | TP1: <code>{tp1}</code> | TP2: <code>{tp2}</code>")
+                    push_fcm_signal(sig_id,sym,side,entry,sl,tp1,tp2,int(params["ttl_seconds"]),experimental=experimental)
+                    label = "EXPERIMENTAL / UNVALIDATED — " if experimental else ""
+                    send_telegram(f"⚡ {label}<b>{side} {sym}</b> (5m)\nEntry: <code>{entry}</code>\nSL: <code>{sl}</code> | TP1: <code>{tp1}</code> | TP2: <code>{tp2}</code>")
     # GitHub retains these per-bar observations; no trades or personal data in evidence.
     print("SCANNER_5M_EVIDENCE", json.dumps({"bucket": bucket, "params": {k:v for k,v in params.items() if k in DEFAULT_PARAMS and k != "symbols"}, "markets": evidence}, sort_keys=True, allow_nan=False), flush=True)
     print("SCANNER_5M_RESULT", json.dumps(stats, sort_keys=True), flush=True)
     return stats
+
+
+def trial_is_active(config, now):
+    """Explicit owner-controlled, expiring signal-only trial; never a validation result."""
+    if not isinstance(config, dict):
+        return False
+    start, end = config.get("starts_at"), config.get("expires_at")
+    return (config.get("enabled") is True and config.get("policy") == QUALITY_POLICY
+            and config.get("mode") == "SIGNAL_ONLY_EXPERIMENTAL"
+            and type(start) is int and type(end) is int and 0 < end-start <= 86400
+            and start <= now < end)
 
 
 def main():
@@ -559,14 +579,21 @@ def main():
     # Existing activation switch stays off until the specific new candidate rule
     # is independently validated. Never implicitly promote from a diagnostic run.
     live = requested_live and os.environ.get("SCALP_5M_VALIDATED_POLICY", "") == QUALITY_POLICY
-    # Do not initialize Firestore in diagnostic mode; health is Supabase-only.
-    store = SignalStore(init_firebase() if requested_live else None)
-    health = lambda **fields: store.write_app_state("scanner_5m_health", fields, merge=False)
+    # Independent owner-authorized signal-only trial; never sets the validated flag.
     now = int(time.time())
+    store = SignalStore(None)
+    health = lambda **fields: store.write_app_state("scanner_5m_health", fields, merge=False)
+    experimental = False
     try:
+        trial = store.sb.read("app_state", "scanner_5m_live_trial")
+        experimental = not live and trial_is_active(trial, now)
+        # Existing signals must still be managed after a trial expires.
+        lifecycle = requested_live or experimental or bool(store.open_signals())
+        if lifecycle:
+            store = SignalStore(init_firebase())
         params = load_promoted_params()
         validate_params(params)
-        if requested_live:
+        if lifecycle:
             r = requests.get(f"{BINANCE_FAPI}/fapi/v1/ticker/24hr", headers=PROXY_HEADERS, timeout=10)
             r.raise_for_status()
             prices = {t["symbol"]:float(t["lastPrice"]) for t in r.json() if "symbol" in t and "lastPrice" in t}
@@ -574,13 +601,17 @@ def main():
                 raise RuntimeError("Binance price feed unavailable")
             manage_open_signals(prices)
             push_open_price_updates(prices)
-        stats = scan_5m_signals(params, publish=live)
+        stats = scan_5m_signals(params, publish=live or experimental, experimental=experimental,
+                               trial_expires_at=trial.get("expires_at") if experimental else None)
         status = ("NO_ELIGIBLE_SYMBOLS" if stats["configured"] == 0 else
                   "NO_VALID_DATA" if stats["scanned"] == 0 and stats["duplicate"] == 0 else
                   "PARTIAL_DATA" if any(stats[k] for k in ("request_failed", "invalid_or_stale", "rate_limit_stopped", "budget_deferred")) else
+                  "EXPERIMENTAL_LIVE_SCAN_COMPLETE" if experimental else
                   "LIVE_SCAN_COMPLETE" if live else "DIAGNOSTIC_COMPLETE")
         health(status=status, last_attempt_at=now, completed_at=int(time.time()), source="BINANCE",
-               publication_requested=requested_live, publication_enabled=live,
+               publication_requested=requested_live or experimental, publication_enabled=live or experimental,
+               validated_publication=live, experimental_trial=experimental,
+               trial_expires_at=trial.get("expires_at") if experimental else None,
                **stats)
         if status in ("NO_VALID_DATA", "PARTIAL_DATA"):
             raise RuntimeError(status)

@@ -279,6 +279,39 @@ class TestScannerDiagnostics(Base):
         rows.append([ts,100,101,99,100,1000,ts+299999,0,0,1000])
         self.assertEqual(self.run_scan(rows)[0]["qualified"], 1)
 
+    def test_explicit_trial_requires_exact_policy_mode_and_bounded_expiry(self):
+        now = self.NOW//1000
+        trial = {"enabled":True,"policy":scanner_5m.QUALITY_POLICY,
+                 "mode":"SIGNAL_ONLY_EXPERIMENTAL","starts_at":now-10,"expires_at":now+60}
+        self.assertTrue(scanner_5m.trial_is_active(trial,now))
+        for change in ({"enabled":False},{"policy":"old"},{"mode":"VALIDATED"},
+                       {"expires_at":now},{"expires_at":now+86401},{"starts_at":now+1}):
+            self.assertFalse(scanner_5m.trial_is_active({**trial,**change},now))
+
+    def test_trial_publication_labeled_and_expiry_enforced(self):
+        rows=self.candles()
+        response=Mock(status_code=200)
+        response.json.return_value=rows
+        params={**scanner_5m.DEFAULT_PARAMS,"symbols":["BTCUSDT"]}
+        with patch.object(scanner_5m.requests,"get",return_value=response), \
+             patch.object(scanner_5m,"entry_quote",return_value=rows[-1][4]), \
+             patch.object(scanner_5m.time,"time",return_value=self.NOW/1000), \
+             patch.object(scanner_5m,"push_fcm_signal") as fcm, \
+             patch.object(scanner_5m,"send_telegram") as telegram:
+            result=scanner_5m.scan_5m_signals(params,publish=True,now_ms=self.NOW,
+                  experimental=True,trial_expires_at=self.NOW//1000)
+            self.assertEqual(result["signal_writes"],0)
+            result=scanner_5m.scan_5m_signals(params,publish=True,now_ms=self.NOW,
+                  experimental=True,trial_expires_at=self.NOW//1000+30)
+        self.assertEqual(result["verified_writes"],1)
+        doc=self.sb.docs[("signals","BTCUSDT_"+str(self.NOW//300000))]
+        self.assertEqual(doc["validation_status"],"UNVALIDATED_TRIAL")
+        self.assertEqual(doc["execution_mode"],"SIGNAL_ONLY")
+        self.assertTrue(doc["experimental"])
+        self.assertEqual(fcm.call_count,1)
+        self.assertTrue(fcm.call_args.kwargs["experimental"])
+        self.assertIn("EXPERIMENTAL",telegram.call_args.args[0])
+
     def test_unconfirmed_flow_does_not_publish(self):
         rows = self.candles()
         rows[-1][1] = rows[-1][4]
