@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   EXCHANGES, DEFAULT_PARAMS, discoverMarkets, normalizeTrades, updateCandle,
-  qualityConfirmation, candidateFor, rankAndDeduplicate, signalPayload, subscriptionMessages,
+  qualityConfirmation, candidateFor, rankAndDeduplicate, signalPayload, subscriptionMessages, filterPausedMarkets,
   STEP_MS, validateParams,
 } from "../src/core.mjs";
 
@@ -126,4 +126,12 @@ test("keeps a future listing out until sufficient 24-bar history is possible",()
   const body={symbols:[{symbol:"NEWUSDT",baseAsset:"NEW",quoteAsset:"USDT",marginAsset:"USDT",
     status:"TRADING",underlyingType:"COIN",contractType:"PERPETUAL",onboardDate:recent}]};
   assert.equal(discoverMarkets("BINANCE",body,NOW).length,0);
+});
+
+test("pause controls exclude exact canonical or native identities without fuzzy matching",()=>{
+  const markets=[{symbol:"BTCUSDT",native:"XBTUSDTM"},{symbol:"ETHUSDT",native:"ETH_USDT"}];
+  const result=filterPausedMarkets(markets,new Set(["BTCUSDT","ETH_USDT"]));
+  assert.equal(result.active.length,0);
+  assert.equal(result.paused,2);
+  assert.equal(filterPausedMarkets(markets,new Set(["BTC"])).active.length,2);
 });

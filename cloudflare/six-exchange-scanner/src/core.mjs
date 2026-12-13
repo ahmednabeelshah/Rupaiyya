@@ -88,11 +88,21 @@ export function discoverMarkets(exchange, raw, nowMs) {
   return out.sort((a,b)=>a.native.localeCompare(b.native));
 }
 
-function record(exchange, native, ts, side, price, size) {
+
+export function filterPausedMarkets(markets, paused) {
+  const blocked=paused instanceof Set?paused:new Set(paused||[]);
+  const active=[],excluded=[];
+  for(const m of markets) {
+    if(blocked.has(m.symbol)||blocked.has(m.native)) excluded.push(m);
+    else active.push(m);
+  }
+  return {active,paused:excluded.length};
+}
+function record(exchange, native, ts, side, price, size, tradeId) {
   ts=Number(ts); price=Number(price); size=Number(size);
   if (!Number.isSafeInteger(ts) || ts < 1e12 || !finitePositive(price) ||
       !finitePositive(size) || !["buy","sell"].includes(side)) return null;
-  return { exchange, native, ts, side, price, size };
+  return { exchange, native, ts, side, price, size, trade_id:tradeId==null?null:String(tradeId) };
 }
 function firstObject(x) { return Array.isArray(x) ? x[0] : x; }
 export function normalizeTrades(exchange, raw) {
@@ -101,11 +111,11 @@ export function normalizeTrades(exchange, raw) {
     if (exchange==="BINANCE") {
       const d=raw?.data || raw;
       if (d.e!=="aggTrade" && d.e!=="trade") return out;
-      const r=record(exchange,d.s,d.T,d.m?"sell":"buy",d.p,d.q); if(r) out.push(r);
+      const r=record(exchange,d.s,d.T,d.m?"sell":"buy",d.p,d.q,d.a??d.t); if(r) out.push(r);
     } else if (exchange==="BITGET") {
       for (const d of raw?.data || []) {
         const r=record(exchange,d.instId || raw?.arg?.instId || raw?.arg?.symbol,d.ts || d.T,
-          d.side || d.S,d.price || d.p,d.size || d.v); if(r) out.push(r);
+          d.side || d.S,d.price || d.p,d.size || d.v,d.i??d.tradeId??d.trade_id); if(r) out.push(r);
       }
     } else if (exchange==="GATE") {
       const d=firstObject(raw?.result || raw?.data);
@@ -113,22 +123,22 @@ export function normalizeTrades(exchange, raw) {
       const signed=Number(d.size);
       const r=record(exchange,d.contract || raw?.contract || raw?.result?.contract,
         Number(d.create_time_ms || d.time_ms || d.create_time*1000),
-        signed>0?"buy":"sell",d.price,Math.abs(signed)); if(r) out.push(r);
+        signed>0?"buy":"sell",d.price,Math.abs(signed),d.id); if(r) out.push(r);
     } else if (exchange==="KUCOIN") {
       const d=raw?.data || raw;
       const rawTs=Number(d.ts || d.time);
       const ts=rawTs>1e15?Math.floor(rawTs/1e6):rawTs>1e12?rawTs:rawTs*1000;
-      const r=record(exchange,d.symbol || raw?.subject?.split(":").at(-1),ts,d.side,d.price,d.size); if(r) out.push(r);
+      const r=record(exchange,d.symbol || raw?.subject?.split(":").at(-1),ts,d.side,d.price,d.size,d.tradeId??d.matchId); if(r) out.push(r);
     } else if (exchange==="MEXC") {
       const d=raw?.data || raw;
       for (const t of (Array.isArray(d.deals)?d.deals:[d])) {
         const r=record(exchange,d.symbol || raw?.symbol,Number(t.t || t.ts),
-          Number(t.T)===1?"buy":Number(t.T)===2?"sell":"",t.p,t.v);
+          Number(t.T)===1?"buy":Number(t.T)===2?"sell":"",t.p,t.v,t.i??t.id??t.tradeId);
         if(r) out.push(r);
       }
     } else if (exchange==="OKX") {
       for (const d of raw?.data || []) {
-        const r=record(exchange,d.instId || raw?.arg?.instId,d.ts,d.side,d.px,d.sz); if(r) out.push(r);
+        const r=record(exchange,d.instId || raw?.arg?.instId,d.ts,d.side,d.px,d.sz,d.tradeId); if(r) out.push(r);
       }
     }
   } catch { return []; }

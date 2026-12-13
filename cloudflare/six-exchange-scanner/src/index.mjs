@@ -1,7 +1,7 @@
 import {
   EXCHANGES, WS, STEP_MS, DEFAULT_PARAMS, validateParams, discoverMarkets,
   normalizeTrades, updateCandle, finalizeCandles, candidateFor, rankAndDeduplicate,
-  signalPayload, subscriptionMessages,
+  signalPayload, subscriptionMessages, filterPausedMarkets,
 } from "./core.mjs";
 import { readScannerConfiguration, publishCandidate } from "./supabase.mjs";
 
@@ -11,7 +11,7 @@ const HOSTS = new Set([
   "contract.mexc.com","www.okx.com","ws.okx.com",
 ]);
 const CONTROL_PATHS = new Set(["/control/start","/control/stop","/health","/status"]);
-const CACHE_VERSION=1;
+const CACHE_VERSION=2;
 const CACHE_FLUSH_MS=60_000;
 const MARKET_REFRESH_MS=15*60_000;
 const FEED_FRESH_MS=90_000;
@@ -64,17 +64,17 @@ async function kucoinEndpoint() {
 }
 async function socketUrl(exchange) {
   if(exchange==="KUCOIN") return kucoinEndpoint();
-  return {url:safeHost(WS[exchange]),pingMs:25000};
+  return {url:safeHost(WS[exchange]),pingMs:exchange==="MEXC"?15_000:25_000};
 }
-function closeCodeRetry(code) { return code!==1000 && code!==1001 && code!==4001; }
+function closeCodeRetry(code) { return code!==1000 && code!==1001; }
 
 export class ScannerDO {
   constructor(ctx,env) {
     this.ctx=ctx; this.env=env; this.enabled=false; this.stopped=false;
     this.markets=Object.fromEntries(EXCHANGES.map(x=>[x,[]]));
     this.byNative=Object.fromEntries(EXCHANGES.map(x=>[x,new Map()]));
-    this.candles=new Map(); this.latest=new Map(); this.sockets=new Map();
-    this.feed={}; this.inventoryOk=Object.fromEntries(EXCHANGES.map(x=>[x,false])); this.reconnects={}; this.failures={}; this.lastRefresh=0; this.lastFlush=0;
+    this.candles=new Map(); this.latest=new Map(); this.recentTradeIds=new Map(); this.sockets=new Map();
+    this.feed={}; this.pausedCounts=Object.fromEntries(EXCHANGES.map(x=>[x,0])); this.inventoryOk=Object.fromEntries(EXCHANGES.map(x=>[x,false])); this.reconnects={}; this.failures={}; this.lastRefresh=0; this.lastFlush=0;
     this.lastEvaluatedBucket=-1; this.startedAt=0; this.pausedSymbols=new Set(); this.initialized=false;
     this.ready=this.ctx.blockConcurrencyWhile(async()=>{await this.initialize();});
   }
@@ -85,9 +85,11 @@ export class ScannerDO {
       try {
         const parsed=JSON.parse(row.payload);
         for(const [native,bars] of Object.entries(parsed||{})) {
-          if(!Array.isArray(bars)||bars.length>25) continue;
-          const safe=bars.filter(c=>Number.isSafeInteger(c.open_ms)&&[c.open,c.high,c.low,c.close,c.volume,c.buy_volume,c.sell_volume].every(Number.isFinite));
-          this.candles.set(row.exchange+":"+native,safe);
+          if(!bars||!Array.isArray(bars.candles)||bars.candles.length>25) continue;
+          const safe=bars.candles.filter(c=>Number.isSafeInteger(c.open_ms)&&[c.open,c.high,c.low,c.close,c.volume,c.buy_volume,c.sell_volume].every(Number.isFinite));
+          const key=row.exchange+":"+native;
+          this.candles.set(key,safe);
+          if(Array.isArray(bars.recent_ids)) this.recentTradeIds.set(key,bars.recent_ids.filter(x=>typeof x==="string").slice(-32));
         }
       } catch { this.failures.cache_restore=(this.failures.cache_restore||0)+1; }
     }
@@ -113,7 +115,7 @@ export class ScannerDO {
       publish_enabled:this.env.PUBLISH_ENABLED==="true",policy:ACTIVE_SIGNAL_POLICY,
       exchanges:Object.fromEntries(EXCHANGES.map(x=>[x,{markets:this.markets[x]?.length||0,
         connected:!!this.sockets.get(x),last_message_ms:this.feed[x]?.last_message_ms||null,
-        subscribed:this.feed[x]?.subscribed||0,reconnects:this.reconnects[x]||0,inventory_ok:this.inventoryOk[x]===true,
+        subscribed:this.feed[x]?.subscribed||0,reconnects:this.reconnects[x]||0,inventory_ok:this.inventoryOk[x]===true,paused:this.pausedCounts[x]||0,
         acknowledged:this.feed[x]?.acked?.size||0,last_error:this.feed[x]?.last_error||null}])),
       cache_series:this.candles.size,paused_symbols:this.pausedSymbols.size,started_at:this.startedAt||null};
   }
@@ -121,8 +123,11 @@ export class ScannerDO {
     if(this.enabled) return;
     this.enabled=true; this.stopped=false; this.startedAt=timeNow();
     await this.refreshMarkets(true);
-    for(const exchange of EXCHANGES) await this.connect(exchange);
-    await this.ctx.storage.setAlarm(timeNow()+CACHE_FLUSH_MS);
+    for(const exchange of EXCHANGES) {
+      if(this.markets[exchange].length) await this.connect(exchange);
+      else this.feed[exchange]={connected:true,subscribed:0,subscribed_ack:true,acked:new Set()};
+    }
+    await this.ctx.storage.setAlarm(timeNow()+10_000);
   }
   async stop(){
     this.stopped=true; this.enabled=false;
@@ -141,9 +146,16 @@ export class ScannerDO {
     for(let i=0;i<EXCHANGES.length;i++){
       const ex=EXCHANGES[i],r=inventories[i];
       if(r.status!=="fulfilled") { this.inventoryOk[ex]=false; this.failures["inventory_"+ex]=(this.failures["inventory_"+ex]||0)+1; failed=true; continue; }
-      this.inventoryOk[ex]=r.value.length>0;
-      this.markets[ex]=r.value; this.byNative[ex]=new Map(r.value.map(m=>[m.native,m]));
+      this.inventoryOk[ex]=true;
+      const filtered=filterPausedMarkets(r.value,this.pausedSymbols);
+      this.pausedCounts[ex]=filtered.paused;
+      this.markets[ex]=filtered.active;
+      this.byNative[ex]=new Map(filtered.active.map(m=>[m.native,m]));
     }
+    const activeKeys=new Set(EXCHANGES.flatMap(ex=>this.markets[ex].map(m=>ex+":"+m.native)));
+    for(const key of this.candles.keys()) if(!activeKeys.has(key)) this.candles.delete(key);
+    for(const key of this.latest.keys()) if(!activeKeys.has(key)) this.latest.delete(key);
+    for(const key of this.recentTradeIds.keys()) if(!activeKeys.has(key)) this.recentTradeIds.delete(key);
     if(!failed) this.lastRefresh=now;
   }
   async connect(exchange){
@@ -158,7 +170,6 @@ export class ScannerDO {
       ws.addEventListener("open",()=>{
         if(!this.enabled||this.sockets.get(exchange)!==ws){try{ws.close(1000,"stale socket");}catch{}return;}
         this.feed[exchange].connected=true;
-        this.reconnects[exchange]=0;
         this.subscribe(exchange,ws).catch(e=>this.failSocket(exchange,ws,e));
       });
       ws.addEventListener("message",event=>this.onMessage(exchange,event.data));
@@ -258,15 +269,24 @@ export class ScannerDO {
         else return;
       }
       if(data.length>2_000_000) throw new Error("oversized exchange message");
-      let raw=JSON.parse(data);
-      if(typeof raw==="string"&&raw.toLowerCase()==="ping") {
-        this.sockets.get(exchange)?.send("PONG"); return;
+      const control=data.trim().toLowerCase();
+      if(control==="ping"||control==="pong") {
+        this.feed[exchange]={...(this.feed[exchange]||{}),last_message_ms:timeNow()};
+        if(control==="ping") this.sockets.get(exchange)?.send("pong");
+        return;
       }
+      let raw=JSON.parse(data);
       this.feed[exchange]={...(this.feed[exchange]||{}),last_message_ms:timeNow()};
+      if(timeNow()-(this.feed[exchange].opened_ms||timeNow())>60_000) this.reconnects[exchange]=0;
       if(exchange==="KUCOIN"&&raw?.type==="welcome") {
         this.feed[exchange].subscribed_ack=true;
         this.feed[exchange].last_message_ms=timeNow(); return;
       }
+      if(exchange==="KUCOIN"&&raw?.type==="ping") {
+        this.sockets.get(exchange)?.send(JSON.stringify({id:raw.id,type:"pong"}));
+        return;
+      }
+      if(exchange==="MEXC"&&raw?.channel==="pong") return;
       try { this.acknowledge(exchange,raw); } catch(e) {
         this.feed[exchange].last_error=String(e?.message||e).slice(0,160);
         try{this.sockets.get(exchange)?.close(1008,"subscription rejected");}catch{}
@@ -282,6 +302,14 @@ export class ScannerDO {
         const market=this.byNative[exchange].get(trade.native);
         if(!market) continue;
         const key=exchange+":"+trade.native;
+        if(trade.ts>timeNow()+5000||trade.ts<timeNow()-2*STEP_MS) continue;
+        if(trade.trade_id!==null) {
+          const recent=this.recentTradeIds.get(key)||[];
+          if(recent.includes(trade.trade_id)) continue;
+          recent.push(trade.trade_id);
+          if(recent.length>32) recent.splice(0,recent.length-32);
+          this.recentTradeIds.set(key,recent);
+        }
         const bars=this.candles.get(key)||[];
         const update=updateCandle(bars,trade);
         this.candles.set(key,bars);
@@ -303,13 +331,22 @@ export class ScannerDO {
         const changed=current.size!==old[ex].size||[...current].some(id=>!old[ex].has(id));
         if(changed) {
           const ws=this.sockets.get(ex);
-          if(ws?.readyState===WebSocket.OPEN) try{ws.close(1012,"market universe refreshed");}catch{}
+          if(!current.size) {
+            if(ws?.readyState===WebSocket.OPEN) try{ws.close(1012,"all markets paused or unavailable");}catch{}
+            this.feed[ex]={connected:true,subscribed:0,subscribed_ack:true,acked:new Set()};
+          } else if(ws?.readyState===WebSocket.OPEN) try{ws.close(1012,"market universe refreshed");}catch{}
           else if(this.enabled) await this.connect(ex);
         }
       }
     }
     for(const ex of EXCHANGES) {
       const ws=this.sockets.get(ex);
+      if(this.markets[ex].length===0) {
+        if(ws) try{ws.close(1012,"no eligible markets");}catch{}
+        this.sockets.delete(ex);
+        this.feed[ex]={connected:true,subscribed:0,subscribed_ack:true,acked:new Set()};
+        continue;
+      }
       const opened=this.feed[ex]?.opened_ms||now;
       if(ws&&ws.readyState===WebSocket.OPEN&&now-opened>=MAX_SOCKET_AGE_MS) {
         try{ws.close(1012,"scheduled 14m socket rotation");}catch{}
@@ -332,7 +369,7 @@ export class ScannerDO {
     const byExchange=Object.fromEntries(EXCHANGES.map(x=>[x,{}]));
     for(const [key,bars] of this.candles) {
       const idx=key.indexOf(":"); const ex=key.slice(0,idx),native=key.slice(idx+1);
-      if(byExchange[ex]) byExchange[ex][native]=bars.slice(-25);
+      if(byExchange[ex]) byExchange[ex][native]={candles:bars.slice(-25),recent_ids:(this.recentTradeIds.get(key)||[]).slice(-32)};
     }
     const now=timeNow();
     for(const ex of EXCHANGES) {
@@ -386,7 +423,7 @@ export class ScannerDO {
         }
       }
     } catch { this.failures.alarm=(this.failures.alarm||0)+1; }
-    await this.ctx.storage.setAlarm(timeNow()+30_000);
+    await this.ctx.storage.setAlarm(timeNow()+10_000);
   }
 }
 

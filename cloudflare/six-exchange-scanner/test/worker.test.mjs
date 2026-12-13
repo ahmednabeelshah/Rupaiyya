@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ScannerDO } from "../src/index.mjs";
+import { parseScannerConfiguration } from "../src/supabase.mjs";
 
 class MemorySql {
   rows=new Map();
@@ -46,4 +47,47 @@ test("no public endpoint exposes run controls or candidate publication",async()=
   assert.equal(unauthorized.status,401);
   const unknown=await obj.fetch(new Request("https://internal/publish",{method:"POST",headers:{authorization:"Bearer test-only"}}));
   assert.equal(unknown.status,404);
+});
+
+test("honors canonical pause controls and fails closed on malformed control data",()=>{
+  const cfg=parseScannerConfiguration([
+    {document_id:"weekly_ai_committee",payload:{overrides:{pause_symbols:["BTCUSDT"]}}},
+    {document_id:"pulse",payload:{json:JSON.stringify({paused_symbols:["XBTUSDT"]})}},
+    {document_id:"scalp_5m_params",payload:{vol_z_min:2}},
+  ]);
+  assert.equal(cfg.paused.has("BTCUSDT"),true);
+  assert.equal(cfg.params.vol_z_min,2);
+  assert.throws(()=>parseScannerConfiguration([
+    {document_id:"weekly_ai_committee",payload:{overrides:{pause_symbols:"BTCUSDT"}}},
+  ]),/pause controls/);
+  assert.throws(()=>parseScannerConfiguration([
+    {document_id:"pulse",payload:{json:"not-json"}},
+  ]),/pause configuration/);
+});
+
+test("deduplicates retried native trades before candle aggregation and restores the recent id ring",async()=>{
+  const sql=new MemorySql(),obj=new ScannerDO(makeCtx(sql),env); await obj.ready;
+  const now=Date.now();
+  obj.byNative.BINANCE.set("BTCUSDT",{exchange:"BINANCE",native:"BTCUSDT",base:"BTC",symbol:"BTCUSDT"});
+  const payload=JSON.stringify({e:"aggTrade",s:"BTCUSDT",T:now,p:"100",q:"2",m:false,a:987654});
+  obj.onMessage("BINANCE",payload);
+  obj.onMessage("BINANCE",payload);
+  assert.equal(obj.candles.get("BINANCE:BTCUSDT")[0].volume,2);
+  await obj.flushCache();
+  const restored=new ScannerDO(makeCtx(sql),env); await restored.ready;
+  assert.deepEqual(restored.recentTradeIds.get("BINANCE:BTCUSDT"),["987654"]);
+  restored.byNative.BINANCE.set("BTCUSDT",{});
+  restored.onMessage("BINANCE",payload);
+  assert.equal(restored.candles.get("BINANCE:BTCUSDT")[0].volume,2);
+});
+
+test("answers exchange text and KuCoin JSON heartbeats",async()=>{
+  const obj=new ScannerDO(makeCtx(),env); await obj.ready;
+  const sent=[];
+  obj.sockets.set("BITGET",{send:x=>sent.push(x)});
+  obj.onMessage("BITGET","ping");
+  assert.deepEqual(sent,["pong"]);
+  obj.sockets.set("KUCOIN",{send:x=>sent.push(x)});
+  obj.onMessage("KUCOIN",JSON.stringify({id:"hb-1",type:"ping"}));
+  assert.deepEqual(JSON.parse(sent[1]),{id:"hb-1",type:"pong"});
 });

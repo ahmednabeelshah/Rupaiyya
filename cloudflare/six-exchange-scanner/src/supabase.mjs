@@ -11,8 +11,10 @@ function config(env) {
   return { url: parsed.origin, key };
 }
 function headers(key, prefer) {
-  return { apikey:key, Authorization:key.startsWith("sb_secret_")?"Bearer "+key:"Bearer "+key,
-    "Content-Type":"application/json", Accept:"application/json", ...(prefer?{Prefer:prefer}:{}) };
+  const out={apikey:key,"Content-Type":"application/json",Accept:"application/json",
+    ...(prefer?{Prefer:prefer}:{})};
+  if(!key.startsWith("sb_secret_")) out.Authorization="Bearer "+key;
+  return out;
 }
 async function request(env, path, init={}) {
   const {url,key}=config(env);
@@ -23,26 +25,30 @@ async function request(env, path, init={}) {
   }
   return response.status===204?null:response.json();
 }
-export async function readScannerConfiguration(env) {
-  const ids="(scalp_5m_params,weekly_ai_committee,pulse)";
-  const rows=await request(env,"/rest/v1/rupaiyya_documents?select=document_id,payload&collection=eq.app_state&document_id=in."+ids);
+export function parseScannerConfiguration(rows) {
   const docs=Object.fromEntries((rows||[]).map(r=>[r.document_id,r.payload]));
   const raw=docs.scalp_5m_params||{};
   const params={};
   for(const k of ["tbr_long_min","tbr_short_max","vol_z_min","sl_pct","tp1_pct","tp2_pct","ttl_seconds"])
     if(raw[k]!==undefined&&raw[k]!==null) params[k]=Number(raw[k]);
-  const committee=docs.weekly_ai_committee||{};
-  const overrides=committee.overrides||{};
+  const overrides=(docs.weekly_ai_committee||{}).overrides||{};
   let pulse={};
   const pulseText=docs.pulse?.json;
   if(pulseText) {
     try { pulse=typeof pulseText==="string"?JSON.parse(pulseText):pulseText; }
     catch { throw new Error("Invalid authoritative pause configuration"); }
   }
-  const paused=[...(overrides.pause_symbols||[]),...(pulse.paused_symbols||[])];
-  if(!Array.isArray(paused)||paused.some(x=>typeof x!=="string"))
+  const committeePaused=overrides.pause_symbols??[];
+  const pulsePaused=pulse.paused_symbols??[];
+  if(!Array.isArray(committeePaused)||!Array.isArray(pulsePaused)||
+      [...committeePaused,...pulsePaused].some(x=>typeof x!=="string"))
     throw new Error("Invalid authoritative pause controls");
-  return {params,paused:new Set(paused.map(x=>x.toUpperCase()))};
+  return {params,paused:new Set([...committeePaused,...pulsePaused].map(x=>x.toUpperCase()))};
+}
+export async function readScannerConfiguration(env) {
+  const ids="(scalp_5m_params,weekly_ai_committee,pulse)";
+  const rows=await request(env,"/rest/v1/rupaiyya_documents?select=document_id,payload&collection=eq.app_state&document_id=in."+ids);
+  return parseScannerConfiguration(rows);
 }
 export async function publishCandidate(env,payload) {
   const result=await request(env,"/rest/v1/rpc/rupaiyya_publish_scanner_signal",{
