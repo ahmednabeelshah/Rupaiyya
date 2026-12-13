@@ -533,5 +533,34 @@ class TestVenueAdapters(unittest.TestCase):
         evaluate.assert_not_called()
 
 
+
+class TestScopedIndexProvisioning(unittest.TestCase):
+    def test_existing_ready_index_is_not_recreated(self):
+        from scripts.ensure_user_trades_index import ensure_index, FIELDS
+        session=Mock()
+        session.get.return_value.json.return_value={"indexes":[
+            {"queryScope":"COLLECTION_GROUP","fields":FIELDS+[{"fieldPath":"__name__","order":"ASCENDING"}],"state":"READY"}]}
+        ensure_index(session)
+        session.post.assert_not_called()
+
+    def test_missing_index_creates_only_targeted_configuration(self):
+        from scripts.ensure_user_trades_index import ensure_index, FIELDS, BASE
+        session=Mock()
+        session.get.return_value.json.side_effect=[{"indexes":[]},{"indexes":[
+            {"queryScope":"COLLECTION_GROUP","fields":FIELDS,"state":"READY"}]}]
+        session.post.return_value.status_code=200
+        ensure_index(session)
+        session.post.assert_called_once_with(BASE,json={"queryScope":"COLLECTION_GROUP","fields":FIELDS},timeout=20)
+
+    def test_denied_inventory_does_not_change_indexes(self):
+        from scripts.ensure_user_trades_index import ensure_index
+        session=Mock()
+        session.get.return_value.ok=False
+        session.get.return_value.status_code=403
+        with self.assertRaisesRegex(RuntimeError,"HTTP 403"):
+            ensure_index(session)
+        session.post.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
