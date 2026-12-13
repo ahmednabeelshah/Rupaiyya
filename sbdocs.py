@@ -24,7 +24,7 @@ def _headers():
 def _transient_read_error(exc):
     # HTTPError subclasses URLError; classify it before unwrapping.
     if isinstance(exc, HTTPError):
-        return exc.code in (502, 503, 504) and not exc.headers.get("Retry-After")
+        return exc.code in (502, 503, 504) and not (exc.headers and exc.headers.get("Retry-After"))
     if isinstance(exc, URLError):
         exc = exc.reason
     # Do not retry invalid certificates, DNS/configuration or authentication errors.
