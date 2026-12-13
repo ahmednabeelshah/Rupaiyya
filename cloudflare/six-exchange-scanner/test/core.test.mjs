@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   EXCHANGES, DEFAULT_PARAMS, discoverMarkets, normalizeTrades, updateCandle,
   qualityConfirmation, candidateFor, rankAndDeduplicate, signalPayload, subscriptionMessages, filterPausedMarkets,
-  STEP_MS, validateParams, normalizeNativeCandle,
+  STEP_MS, validateParams, normalizeNativeCandle, scanCandidates, finalizeCandles,
 } from "../src/core.mjs";
 
 const NOW=1_800_000_000_000;
@@ -160,4 +160,40 @@ test("preserves all directional trades in a batched Gate frame",()=>{
 test("requests the KuCoin acknowledgement required by subscription pacing",()=>{
   const [message]=subscriptionMessages("KUCOIN",[{native:"XBTUSDTM"}]);
   assert.equal(JSON.parse(message).response,true);
+});
+
+test("OHLCV shortlist preserves original candidates across six venues",async(t)=>{
+  const markets=EXCHANGES.flatMap(exchange=>Array.from({length:500},(_,i)=>({
+    exchange,native:String(i),base:String(i)
+  })));
+  const fixtures=new Map(markets.map((market,i)=>{
+    const sign=i%2?1:-1;
+    const bars=Array.from({length:24},(_,j)=>{
+      const close=100+sign*j;
+      const volume=j===23&&i%10<4?10:1;
+      const buy_volume=volume*(i%3===0?0.5:sign===1?0.8:0.2);
+      return {open_ms:NOW-STEP_MS*(24-j),open:close-sign,high:close+0.2,
+        low:Math.min(close,close-sign)-0.2,close,volume,buy_volume,sell_volume:volume-buy_volume};
+    });
+    if(i%17===0) bars[0].open_ms-=STEP_MS;
+    return [market,bars];
+  }));
+  const original=markets.flatMap(market=>{
+    const bars=finalizeCandles(fixtures.get(market),NOW);
+    const last=bars.at(-1), ratio=last.buy_volume/last.volume;
+    const side=ratio>=DEFAULT_PARAMS.tbr_long_min?"LONG":ratio<=DEFAULT_PARAMS.tbr_short_max?"SHORT":null;
+    // Fixture prior volumes are all 1, so the original z-score is volume minus 1.
+    return last.volume-1>=DEFAULT_PARAMS.vol_z_min&&side&&qualityConfirmation(bars,side)?[{market,side}]:[];
+  });
+  let reads=0;
+  const start=performance.now();
+  const result=await scanCandidates(markets,market=>fixtures.get(market).map(
+    ({buy_volume,sell_volume,...ohlcv})=>ohlcv),
+    market=>{reads++;return fixtures.get(market).at(-1);},DEFAULT_PARAMS,NOW);
+  assert.deepEqual(result.confirmed.map(({market,side})=>({market,side})),original);
+  assert.ok(original.length>0);
+  assert.equal(reads,result.metrics.shortlisted);
+  assert.ok(reads<markets.length/2);
+  t.diagnostic(JSON.stringify({markets:markets.length,directionalReads:reads,
+    matchingCandidates:original.length,localMilliseconds:Math.round(performance.now()-start)}));
 });

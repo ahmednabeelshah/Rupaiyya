@@ -206,20 +206,58 @@ export function qualityConfirmation(closed, side) {
   const edge=prior.slice(-6);
   return sign*(recent-earlier)>0 && (side==="LONG"?c.close>Math.max(...edge):c.close<Math.min(...edge));
 }
-export function candidateFor(market, candles, params=DEFAULT_PARAMS, nowMs=Date.now()) {
+export function prefilterCandidate(market, candles, params=DEFAULT_PARAMS, nowMs=Date.now()) {
   const bars=finalizeCandles(candles,nowMs);
   if (bars.length!==24) return null;
   const last=bars.at(-1), prior=bars.slice(0,-1);
   const volumes=prior.map(x=>x.volume), mean=volumes.reduce((a,b)=>a+b,0)/volumes.length;
   const variance=volumes.reduce((a,b)=>a+(b-mean)**2,0)/volumes.length;
   const z=(last.volume-mean)/(Math.sqrt(variance)||1);
-  const tbr=last.volume>0?last.buy_volume/last.volume:0.5;
+  if(z<params.vol_z_min) return null;
+  const sides=["LONG","SHORT"].filter(side=>qualityConfirmation(bars,side));
+  if(!sides.length) return null;
+  return {market,sides,z,bar_open_ms:last.open_ms,close:last.close,volume:last.volume};
+}
+
+export function confirmDirectionalCandidate(preliminary, directional, params=DEFAULT_PARAMS) {
+  if(!preliminary||!directional||directional.open_ms!==preliminary.bar_open_ms) return null;
+  const {buy_volume,sell_volume}=directional;
+  const volume=preliminary.volume;
+  if(!Number.isFinite(volume)||volume<=0||!Number.isFinite(buy_volume)||!Number.isFinite(sell_volume)||
+    buy_volume<0||sell_volume<0||Math.abs(buy_volume+sell_volume-volume)>volume*1e-9) return null;
+  const tbr=buy_volume/volume;
   const side=tbr>=params.tbr_long_min?"LONG":tbr<=params.tbr_short_max?"SHORT":null;
-  if(z<params.vol_z_min||!side||!qualityConfirmation(bars,side)) return null;
-  const score=Math.min(z,6)*Math.abs(tbr-0.5);
-  return {market,side,score,bar_open_ms:last.open_ms,close:last.close,
+  if(!preliminary.sides.includes(side)) return null;
+  const {market,z,bar_open_ms,close}=preliminary;
+  return {market,side,score:Math.min(z,6)*Math.abs(tbr-0.5),bar_open_ms,close,
     volume_z:Number(z.toFixed(6)),taker_buy_ratio:Number(tbr.toFixed(6))};
 }
+
+export function candidateFor(market, candles, params=DEFAULT_PARAMS, nowMs=Date.now()) {
+  const preliminary=prefilterCandidate(market,candles,params,nowMs);
+  if(!preliminary) return null;
+  return confirmDirectionalCandidate(preliminary,
+    candles.findLast(bar=>bar.open_ms===preliminary.bar_open_ms),params);
+}
+
+export async function scanCandidates(markets, readCandles, readDirectional, params, nowMs) {
+  const confirmed=[];
+  const metrics={markets:0,missing_candles:0,shortlisted:0,missing_directional:0};
+  for(const market of markets) {
+    metrics.markets++;
+    const candles=await readCandles(market);
+    if(!candles){metrics.missing_candles++;continue;}
+    const preliminary=prefilterCandidate(market,candles,params,nowMs);
+    if(!preliminary) continue;
+    metrics.shortlisted++;
+    const directional=await readDirectional(market,preliminary.bar_open_ms);
+    if(!directional){metrics.missing_directional++;continue;}
+    const candidate=confirmDirectionalCandidate(preliminary,directional,params);
+    if(candidate) confirmed.push(candidate);
+  }
+  return {confirmed,metrics};
+}
+
 export function rankAndDeduplicate(candidates) {
   const sorted=[...candidates].sort((a,b)=>b.score-a.score||
     a.market.base.localeCompare(b.market.base)||a.market.exchange.localeCompare(b.market.exchange)||

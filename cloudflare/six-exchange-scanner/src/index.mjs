@@ -1,6 +1,6 @@
 import {
   EXCHANGES, WS, STEP_MS, DEFAULT_PARAMS, validateParams, discoverMarkets,
-  normalizeTrades, normalizeNativeCandle, updateCandle, finalizeCandles, candidateFor, rankAndDeduplicate,
+  normalizeTrades, normalizeNativeCandle, updateCandle, finalizeCandles, scanCandidates, rankAndDeduplicate,
   signalPayload, subscriptionMessages, filterPausedMarkets,
 } from "./core.mjs";
 import { readScannerConfiguration, publishCandidate } from "./supabase.mjs";
@@ -207,7 +207,7 @@ export class ScannerDO {
         paused:this.pausedCounts[x]||0,acknowledged:this.feed[x]?.acked?.size||0,last_close_code:this.feed[x]?.last_close_code||null,
         subscription_complete:!!this.feed[x]?.subscribed_ack&&this.feed[x]?.subscribed===(this.markets[x]?.length||0)&&
           this.feed[x]?.acked?.size===(this.markets[x]?.length||0),last_error:this.feed[x]?.last_error||null}])),
-      cache_series:this.candles.size,paused_symbols:this.pausedSymbols.size,started_at:this.startedAt||null,
+      last_scan:this.lastScanMetrics||null,cache_series:this.candles.size,paused_symbols:this.pausedSymbols.size,started_at:this.startedAt||null,
       supabase_shadow_read_at:this.supabaseReadAt||null,
       resource_guard:{plan_target:"workers_free",utc_day:this.budget.day,active_ms_today:this.activeMsToday(),
         max_active_ms_per_day:MAX_ACTIVE_MS_PER_DAY,incoming_messages_today:this.budget.incoming_messages,
@@ -576,17 +576,18 @@ export class ScannerDO {
     this.supabaseReadAt=timeNow();
     this.pausedSymbols=config.paused;
     const params=validateParams({...DEFAULT_PARAMS,...config.params});
+    const markets=EXCHANGES.flatMap(ex=>this.markets[ex]).filter(market=>
+      !this.pausedSymbols.has(market.symbol)&&!this.pausedSymbols.has(market.native));
+    const barsFor=market=>this.candles.get(market.exchange+":"+market.native);
+    const {confirmed,metrics}=await scanCandidates(markets,barsFor,
+      (market,openMs)=>barsFor(market)?.findLast(bar=>bar.open_ms===openMs),params,now);
+    this.lastScanMetrics=metrics;
     const candidates=[];
-    for(const ex of EXCHANGES) {
-      for(const market of this.markets[ex]) {
-        const bars=this.candles.get(ex+":"+market.native);
-        if(!bars||bars.length<24||this.pausedSymbols.has(market.symbol)||this.pausedSymbols.has(market.native)) continue;
-        const c=candidateFor(market,bars,params,now);
-        if(!c) continue;
-        const quote=this.latest.get(ex+":"+market.native);
-        if(!quote||now-quote.ts>30_000||Math.abs(quote.price/c.close-1)>0.0015) continue;
-        candidates.push({...c,entry:quote.price});
-      }
+    for(const candidate of confirmed) {
+      const {market}=candidate;
+      const quote=this.latest.get(market.exchange+":"+market.native);
+      if(!quote||now-quote.ts>30_000||Math.abs(quote.price/candidate.close-1)>0.0015) continue;
+      candidates.push({...candidate,entry:quote.price});
     }
     const ranked=rankAndDeduplicate(candidates);
     this.lastEvaluatedBucket=bucket;
