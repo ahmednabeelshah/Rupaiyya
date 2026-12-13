@@ -1,6 +1,10 @@
 """Supabase document store (primary). Firestore is optional and best-effort."""
 import json
 import os
+import ssl
+import time
+from http.client import RemoteDisconnected, IncompleteRead
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
@@ -17,16 +21,45 @@ def _headers():
     return headers
 
 
-def read(collection, doc_id):
+def _transient_read_error(exc):
+    # HTTPError subclasses URLError; classify it before unwrapping.
+    if isinstance(exc, HTTPError):
+        return exc.code in (502, 503, 504) and not exc.headers.get("Retry-After")
+    if isinstance(exc, URLError):
+        exc = exc.reason
+    # Do not retry invalid certificates, DNS/configuration or authentication errors.
+    return isinstance(exc, (ssl.SSLEOFError, ConnectionResetError,
+                            ConnectionAbortedError, TimeoutError,
+                            RemoteDisconnected, IncompleteRead))
+
+
+def _read_json(request, timeout, retry_transient=False):
+    # GET only. Never replay a mutation with an ambiguous outcome.
+    attempts = 3 if retry_transient and request.get_method() == "GET" else 1
+    for attempt in range(attempts):
+        try:
+            with urlopen(request, timeout=timeout) as response:
+                return json.load(response)
+        except (OSError, IncompleteRead) as exc:
+            if attempt + 1 == attempts or not _transient_read_error(exc):
+                raise
+            if isinstance(exc, HTTPError):
+                exc.close()
+            delay = 2 ** attempt
+            print("SUPABASE_READ_RETRY", attempt + 1, type(exc).__name__,
+                  "delay_seconds", delay, flush=True)
+            time.sleep(delay)
+
+
+def read(collection, doc_id, *, retry_transient=False):
     """Return the stored payload dict, or {} when the document does not exist."""
     request = Request(f"{URL}/rest/v1/rupaiyya_documents?select=payload&collection=eq.{quote(collection)}"
                       f"&document_id=eq.{quote(doc_id, safe='')}", headers=_headers())
-    with urlopen(request, timeout=15) as response:
-        rows = json.load(response)
+    rows = _read_json(request, timeout=15, retry_transient=retry_transient)
     return rows[0]["payload"] if rows else {}
 
 
-def read_many(collection, ids):
+def read_many(collection, ids, *, retry_transient=False):
     """Return {doc_id: payload} for the ids that exist."""
     found = {}
     ids = list(ids)
@@ -35,8 +68,8 @@ def read_many(collection, ids):
         listing = ",".join('"%s"' % i.replace('"', "") for i in chunk)
         request = Request(f"{URL}/rest/v1/rupaiyya_documents?select=document_id,payload&collection=eq.{quote(collection)}"
                           f"&document_id=in.({quote(listing, safe='')})", headers=_headers())
-        with urlopen(request, timeout=20) as response:
-            found.update({r["document_id"]: r["payload"] for r in json.load(response)})
+        rows = _read_json(request, timeout=20, retry_transient=retry_transient)
+        found.update({r["document_id"]: r["payload"] for r in rows})
     return found
 
 
