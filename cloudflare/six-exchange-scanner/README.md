@@ -41,7 +41,7 @@ The private SQLite snapshot contained 996 cache series / 781,088 bytes: Gate 538
 ## Regression tests and deployment history
 
 - `npm test`: 26/26 passed locally; Node syntax checks passed.
-- GitHub Actions commit `955685d3b5459b5c905b14b8de6d61828553aa47`: run `49098925771` (six-exchange regression) and `49098925779` (existing five-minute scanner regression), both successful.
+- GitHub Actions on PR head `df4f745df3c84d9444257ab4f7009d9feee0d1fa`: run `49100538766` (six-exchange regression) and run `49100538770` (existing five-minute scanner regression), both successful.
 - Deployment is isolated to the shadow canary; `PUBLISH_ENABLED=false`. Do not stop or modify the existing Binance worker.
 - Do not broaden Supabase RLS. Keep publishing off until the migration and authorized service-role binding are available and reviewed. Do not activate paid services.
 
