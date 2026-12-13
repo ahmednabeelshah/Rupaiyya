@@ -155,6 +155,19 @@ export function normalizeTrades(exchange, raw) {
   return out;
 }
 
+export function normalizeNativeCandle(exchange, raw) {
+  if(exchange!=="BINANCE"||raw?.e!=="kline"||raw?.k?.i!=="5m"||raw.k.x!==true) return null;
+  const k=raw.k,open_ms=Number(k.t),open=Number(k.o),high=Number(k.h),low=Number(k.l),
+    close=Number(k.c),volume=Number(k.v),buy_volume=Number(k.V),trade_count=Number(k.n);
+  if(!Number.isSafeInteger(open_ms)||open_ms%STEP_MS!==0||
+    ![open,high,low,close,volume,buy_volume,trade_count].every(Number.isFinite)||
+    open<=0||low<=0||high<Math.max(open,close)||low>Math.min(open,close)||
+    volume<=0||buy_volume<0||buy_volume>volume||!Number.isSafeInteger(trade_count)||trade_count<1||
+    typeof k.s!=="string") return null;
+  return {native:k.s,bar:{open_ms,open,high,low,close,volume,buy_volume,
+    sell_volume:volume-buy_volume,trade_count,final:true}};
+}
+
 export function updateCandle(candles, trade) {
   const bucket=Math.floor(trade.ts/STEP_MS)*STEP_MS;
   const last=candles.at(-1);
@@ -244,7 +257,7 @@ export const WS = Object.freeze({
 });
 export function subscriptionMessages(exchange, markets) {
   const chunk=(a,n)=>Array.from({length:Math.ceil(a.length/n)},(_,i)=>a.slice(i*n,(i+1)*n));
-  if(exchange==="BINANCE") return chunk(markets.map(m=>m.native.toLowerCase()+"@aggTrade"),100)
+  if(exchange==="BINANCE") return chunk(markets.map(m=>m.native.toLowerCase()+"@kline_5m"),100)
     .map((params,i)=>JSON.stringify({method:"SUBSCRIBE",params,id:i+1}));
   if(exchange==="BITGET") return chunk(markets.map(m=>({instType:"usdt-futures",topic:"publicTrade",symbol:m.native})),50)
     .map(args=>JSON.stringify({op:"subscribe",args}));
