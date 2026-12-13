@@ -1,6 +1,6 @@
 import {
   EXCHANGES, WS, STEP_MS, DEFAULT_PARAMS, validateParams, discoverMarkets,
-  normalizeTrades, updateCandle, finalizeCandles, candidateFor, rankAndDeduplicate,
+  normalizeTrades, normalizeNativeCandle, updateCandle, finalizeCandles, candidateFor, rankAndDeduplicate,
   signalPayload, subscriptionMessages, filterPausedMarkets,
 } from "./core.mjs";
 import { readScannerConfiguration, publishCandidate } from "./supabase.mjs";
@@ -427,6 +427,20 @@ export class ScannerDO {
          (exchange==="KUCOIN"&&raw?.type==="ack")||
          (exchange==="MEXC"&&raw?.channel==="rs.sub.deal")||
          (exchange==="OKX"&&raw?.event==="subscribe")) return;
+      if(exchange==="BINANCE"&&raw?.e==="kline") {
+        const native=normalizeNativeCandle(exchange,raw);
+        if(!native||!this.byNative.BINANCE.has(native.native)) return;
+        const bar=native.bar,now=timeNow();
+        if(bar.open_ms+STEP_MS>now+5000||bar.open_ms+2*STEP_MS<now) return;
+        const key="BINANCE:"+native.native,bars=this.candles.get(key)||[],last=bars.at(-1);
+        if(last&&bar.open_ms<last.open_ms) return;
+        if(last&&bar.open_ms===last.open_ms) bars[bars.length-1]=bar;
+        else bars.push(bar);
+        while(bars.length>25) bars.shift();
+        this.candles.set(key,bars);
+        this.latest.set(key,{price:bar.close,ts:bar.open_ms+STEP_MS-1});
+        return;
+      }
       for(const trade of normalizeTrades(exchange,raw)){
         const market=this.byNative[exchange].get(trade.native);
         if(!market) continue;
