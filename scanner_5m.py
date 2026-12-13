@@ -400,7 +400,9 @@ def scan_5m_signals(params: dict, publish=False, now_ms=None):
     if candidates:
         _, sym, sig_id, side, last_close, tbr, vol_z, bar_open, row = candidates[0]
         row["decision"] = "TOP_CANDIDATE"
-        if publish:
+        if publish and (stats["request_failed"] or stats["invalid_or_stale"]):
+            row["decision"] = "REJECT_PARTIAL_FEED"
+        elif publish:
             # One candidate only. Do not fall through to weaker setups if blocked.
             if int(time.time()*1000)//STEP_MS != bucket:
                 raise RuntimeError("5m scan exceeded closed-bar publication window")
