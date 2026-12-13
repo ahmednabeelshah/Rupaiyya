@@ -158,10 +158,10 @@ def main():
     db=None
     now=int(time.time()); latest=(now//HOUR-1)*HOUR
     def health_set(value): sbdocs.write("app_state","composite_scanner_health",value,True)
-    prior=sbdocs.read("app_state","composite_scanner_health")
+    prior=sbdocs.read("app_state","composite_scanner_health",retry_transient=True)
     if prior.get("completed_bar")==latest and prior.get("status")=="PAPER_READY" and prior.get("release_schema")==1:
         print("Already completed closed hour",latest,flush=True); return
-    cat=sbdocs.read("app_state","catalogue")
+    cat=sbdocs.read("app_state","catalogue",retry_transient=True)
     if not 0<=now-float(cat.get("updated_at",0))<=MAX_AGE:
         health_set({"status":"STALE_CATALOGUE","last_attempt_at":now,"version":VERSION})
         raise RuntimeError("Catalogue unavailable or stale")
@@ -206,7 +206,7 @@ def main():
         writes.append(("paper_composite_decisions",f"{VERSION}_{latest}_{coin}",d,False))
     refs=[f"{VERSION}_{latest-h*HOUR}_{coin}" for coin in instruments for h in HORIZONS]
     label_count=0
-    for snap_id,d in sbdocs.read_many("paper_composite_decisions",refs).items():
+    for snap_id,d in sbdocs.read_many("paper_composite_decisions",refs,retry_transient=True).items():
         coin=d["coin"]; horizon=(latest-int(d["signal_bar_open"]))//HOUR
         if horizon not in HORIZONS: continue
         for v,x in instruments.get(coin,{}).items():
