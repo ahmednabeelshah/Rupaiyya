@@ -15,22 +15,22 @@ The scanner implements Binance, Bitget, Gate, KuCoin, MEXC and OKX discovery/tra
 
 ## Live feed and candle results
 
-Authenticated SQLite status snapshot at **2026-12-13 10:44:28 UTC** (the last captured full feed snapshot):
+Authenticated SQLite status snapshot at **2026-12-13 10:49:35 UTC** (the last captured full feed snapshot):
 
 | Exchange | Eligible markets discovered | Inventory result | Live socket | Subscription / data |
 |---|---:|---|---|---|
 | Binance | 0 | HTTP 403 | disconnected | unavailable |
 | Bitget | 0 | HTTP 403 | disconnected | unavailable |
-| Gate | 1,019 | OK | connected | 1,019 acknowledged, but status reports only 50 subscribed and incomplete |
-| KuCoin | 709 | HTTP 429 on refresh | disconnected | close code 1011; 7 reconnect attempts; incomplete |
-| MEXC | 1,103 | OK | connected | 1,103 acknowledged, but status reports only 1 subscribed and incomplete |
-| OKX | 542 | OK | connected | 542 acknowledged, but status reports only 50 subscribed and incomplete |
+| Gate | 1,019 | OK | connected | 1,019 acknowledged, but only 50 subscribed; 21 subscription messages expected; completion false |
+| KuCoin | 0 at latest refresh (709 earlier) | HTTP 429 | disconnected | close 1011 and 7 reconnect attempts observed in the earlier snapshot; latest inventory is unavailable |
+| MEXC | 1,103 | OK | connected | latest snapshot: 94 acknowledged, only 1 subscribed; 1,103 messages expected; completion false |
+| OKX | 542 | OK | connected | 542 acknowledged, but only 50 subscribed; 11 subscription messages expected; completion false |
 
 The market totals are per-exchange inventory counts and can include the same underlying coin on multiple venues. They are not a count of globally deduplicated coins. Three of six sockets were connected at snapshot time, but their subscription-completion fields were false/inconsistent; therefore full feed coverage is **not verified**. Binance, Bitget and KuCoin remain blocked by the observed 403/429/socket failure. Do not promote the canary or stop the legacy Binance scanner.
 
-The SQLite candle cache contained **957 series / 641,788 bytes**: Gate 481,376 bytes, OKX 159,779 bytes, KuCoin 627 bytes, and 2-byte empty payloads for Binance, Bitget and MEXC. Thus persisted market data was observed for Gate and OKX; the other exchanges did not show a meaningful candle cache. Cache data was persisted, but a live restart-and-restore check of the complete cache has not yet been verified.
+The SQLite candle cache contained **996 series / 781,088 bytes** at 10:49 UTC: Gate 538,796 bytes and OKX 242,284 bytes; KuCoin held 2 bytes, while Binance, Bitget and MEXC also held 2-byte empty payloads. Persisted market data was observed for Gate and OKX; the other exchanges did not show a meaningful candle cache. Cache data remained populated across live snapshots, but a controlled restart-and-restore check of the complete cache has not yet been verified.
 
-The RLS-limited Supabase read succeeded; `supabase_shadow_read_at` was populated at the snapshot. It only confirms the existing publishable-key read path and exposed RLS data. Supabase signal writes are disabled, and no signal was published.
+The RLS-limited Supabase read succeeded; `supabase_shadow_read_at` was populated at 10:48:34 UTC. It only confirms the existing publishable-key read path and exposed RLS data. Supabase signal writes are disabled, and no signal was published.
 
 ## Actual resource use and safeguards
 
@@ -41,9 +41,9 @@ Cloudflare Durable Object Metrics for this namespace (Dec 13, last-24-hour view)
 - 253k inbound non-hibernatable WebSocket messages and 1k outbound messages.
 - P99 memory 47.81 MB (P50 18.72 MB); P99 CPU time 607 microseconds.
 - 289 SQLite rows read and 833 written. The dashboard displayed 0 B total storage while the private SQLite snapshot measured 641,788 bytes of candle payload; the storage figures do not reconcile, so use the SQL payload count as the observed application-cache footprint and investigate the dashboard discrepancy before scaling.
-- The Workers observability usage endpoint recorded 96 canary Worker events through 10:44 UTC. These are telemetry event counts, not the Durable Object request total above.
+- The Workers observability usage endpoint recorded 115 canary Worker events through 10:49 UTC. These are telemetry event counts, not the Durable Object request total above.
 
-At 10:44 UTC the persisted scanner guard reported 1,632,691 active milliseconds today (27.2 minutes), 216,683 counted incoming messages, 96 alarms and 641,788 cache bytes. Its counters differ slightly from Cloudflare's separately sampled WebSocket chart. The deployment enforces 2 active hours/day, automatic message stop at 900,000 (hard ceiling 1,000,000), 4,000 alarms/day and a 256 MiB cache ceiling. Its request-planning proxy tops out at approximately 50,440 request-equivalents/day (900,000/20 + 4,000 alarms + 1,440 scheduled invocations); this is a conservative local estimate, not Cloudflare's billed request count. The 2-hour guard corresponds to 921.6 GB-sec at a 128 MiB allocation, below the 13,000 GB-sec/day Free DO allowance, and reserves the rest for existing account services. The temporary minutely trigger used during startup verification has been returned to the hourly schedule.
+At 10:49 UTC the persisted scanner guard reported 1,875,987 active milliseconds today (31.3 minutes), 306,049 counted incoming messages, 111 alarms and 781,088 cache bytes. Cloudflare's separate chart showed 253k inbound non-hibernatable messages at its last refresh; the measurements are sampled differently. The deployment enforces 2 active hours/day, automatic message stop at 900,000 (hard ceiling 1,000,000), 4,000 alarms/day and a 256 MiB cache ceiling. At that snapshot, its request-planning proxy estimated 16,854 request-equivalents/day (306,049/20 + 111 alarms + 1,440 scheduled invocations); at the configured caps it tops out near 50,440/day. This is a local planning estimate, not Cloudflare's billed request count. The 2-hour guard corresponds to 921.6 GB-sec at a 128 MiB allocation, below the documented 13,000 GB-sec/day Free DO allowance, and reserves the rest for existing account services. The temporary minutely trigger used during startup verification has been returned to the hourly schedule.
 
 The API cannot inspect account billing subscriptions (HTTP 403), but the owner-provided dashboard screenshots establish Free/no payment method. Shared account usage was not treated as a guaranteed quota forecast. Do not enable paid services or add billing details.
 
