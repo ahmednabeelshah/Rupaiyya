@@ -150,6 +150,21 @@ test("daily message limit automatically closes the shadow scanner",async()=>{
   assert.equal(ctx.storage.alarm,null);
 });
 
+test("one busy exchange stops at its own persisted daily message budget",async()=>{
+  const ctx=makeCtx(),obj=new ScannerDO(ctx,env); await obj.ready;
+  obj.enabled=true; obj.budget.incoming_by_exchange={GATE:149999};
+  const closed=[]; obj.sockets.set("GATE",{close:(...args)=>closed.push(args)});
+  obj.onMessage("GATE","ping");
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(obj.budget.incoming_by_exchange.GATE,150000);
+  assert.equal(obj.budget.incoming_messages,1);
+  assert.equal(obj.feed.GATE.last_error,"exchange_daily_message_limit");
+  assert.equal(closed[0][0],1000);
+  const restored=new ScannerDO(ctx,env); await restored.ready;
+  assert.equal(restored.budget.incoming_by_exchange.GATE,150000);
+  assert.equal(restored.enabled,false);
+});
+
 test("daily alarm guard shuts down before the Free request budget can be exhausted",async()=>{
   const ctx=makeCtx(),obj=new ScannerDO(ctx,env); await obj.ready;
   obj.enabled=true; obj.budget.running_since_ms=Date.now(); obj.budget.alarm_count=3_999;
