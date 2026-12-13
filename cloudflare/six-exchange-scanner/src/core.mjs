@@ -54,7 +54,11 @@ export function discoverMarkets(exchange, raw, nowMs) {
       perpetual=m.contractType==="PERPETUAL"; onboardMs=Number(m.onboardDate);
     } else if (exchange === "BITGET") {
       native=m.symbol; base=m.baseCoin; quote=m.quoteCoin; settle=m.settleCoin;
-      status=m.symbolStatus==="normal"?"ACTIVE":"INACTIVE"; linear=m.quoteCoin==="USDT"&&m.settleCoin==="USDT";
+      // Bitget's current contract inventory omits settleCoin and launchTime;
+      // supportMarginCoins is its settlement-asset declaration.
+      settle=settle || (Array.isArray(m.supportMarginCoins)&&m.supportMarginCoins.includes("USDT")?"USDT":null);
+      status=m.symbolStatus==="normal"?"ACTIVE":"INACTIVE";
+      linear=m.quoteCoin==="USDT"&&settle==="USDT";
       perpetual=m.symbolType==="perpetual" || m.expireDate==="" || m.expireDate==null;
       onboardMs=epochMs(m.launchTime || m.creationTime);
     } else if (exchange === "GATE") {
@@ -67,11 +71,17 @@ export function discoverMarkets(exchange, raw, nowMs) {
       perpetual=!m.expireDate; onboardMs=epochMs(m.launchTime || m.listingTime);
     } else if (exchange === "MEXC") {
       native=m.symbol; base=m.baseCoin; quote=m.quoteCoin; settle=m.settleCoin;
-      status=Number(m.state)===0?"ACTIVE":"INACTIVE"; linear=m.isInverse===false||Number(m.isInverse)===0;
+      status=Number(m.state)===0?"ACTIVE":"INACTIVE";
+      // Contract-detail exposes quoteCoin/settleCoin, not isInverse.
+      linear=m.quoteCoin==="USDT"&&m.settleCoin==="USDT";
       perpetual=String(m.symbol||"").endsWith("_USDT"); onboardMs=Number(m.launchTime || m.createTime || 0);
       if (onboardMs && onboardMs < 1e12) onboardMs *= 1000;
     } else {
-      native=m.instId; base=m.baseCcy; quote=m.quoteCcy; settle=m.settleCcy;
+      native=m.instId;
+      const family=typeof m.instFamily==="string"?m.instFamily.split("-"):[];
+      base=m.baseCcy || (family.length===2?family[0]:"");
+      quote=m.quoteCcy || (family.length===2?family[1]:"");
+      settle=m.settleCcy;
       status=m.state==="live"?"ACTIVE":"INACTIVE"; linear=m.ctType==="linear";
       perpetual=m.instType==="SWAP"; onboardMs=epochMs(m.listTime);
     }
