@@ -37,7 +37,7 @@ TELEGRAM_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
 
 DEFAULT_PARAMS = {
-    "symbols": [],  # populated from exchange metadata; no fixed coin cap
+    "symbols": [],  # populated from exchange metadata; owner-requested top 50 by 24h turnover
     "tbr_long_min": 0.56,
     "tbr_short_max": 0.44,
     "vol_z_min": 1.5,
@@ -61,7 +61,7 @@ def _load_paused_symbols() -> set:
 def load_promoted_params():
     cfg = DEFAULT_PARAMS.copy()
     # Stored numeric configuration remains authoritative; an old ten-symbol list
-    # must not silently truncate the owner-requested dynamic universe.
+    # must not replace the dynamically ranked top-50 universe.
     cfg.update({k: v for k, v in store.read_params().items() if k != "symbols" and v is not None})
     paused = _load_paused_symbols()
     symbols, audit = discover_symbols(paused)
@@ -272,7 +272,7 @@ SCAN_REQUESTS_PER_SECOND = 8
 SCAN_BUDGET_SECONDS = 140
 
 def discover_symbols(paused, now_ms=None):
-    """Discover native contract identities, not a curated coin list or alias map."""
+    """Discover eligible native contracts and rank top 50 by 24h USDT turnover."""
     now_ms = int(time.time()*1000) if now_ms is None else now_ms
     r = requests.get(f"{BINANCE_FAPI}/fapi/v1/exchangeInfo",
                      headers=PROXY_HEADERS, timeout=10)
@@ -314,11 +314,44 @@ def discover_symbols(paused, now_ms=None):
     audit["eligible"] = len(eligible)
     if not eligible and not audit["paused"]:
         raise RuntimeError("No compatible active contract identities")
-    return sorted(eligible), audit
+    # Owner's temporary live universe: rank only already eligible contracts by
+    # 24-hour USDT turnover, never by raw base volume or an arbitrary symbol list.
+    # Fail closed if the exchange's ranking feed cannot cover the eligible set.
+    audit["eligible_before_cap"] = len(eligible)
+    audit["top_n"] = 50
+    audit["ranking_metric"] = "quoteVolume_24h_USDT"
+    if not eligible:
+        return [], audit
+    ticker = requests.get(f"{BINANCE_FAPI}/fapi/v1/ticker/24hr",
+                          headers=PROXY_HEADERS, timeout=10)
+    ticker.raise_for_status()
+    ticker_rows = ticker.json()
+    if not isinstance(ticker_rows, list):
+        raise RuntimeError("Invalid 24h turnover response")
+    turnover = {}
+    for row in ticker_rows:
+        if not isinstance(row, dict):
+            raise RuntimeError("Invalid 24h ticker")
+        sym = row.get("symbol")
+        if sym not in eligible:
+            continue
+        try:
+            vol = float(row["quoteVolume"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            raise RuntimeError("Missing or invalid 24h quote volume") from None
+        if sym in turnover or not math.isfinite(vol) or vol < 0:
+            raise RuntimeError("Duplicate or invalid 24h quote volume")
+        turnover[sym] = vol
+    if set(turnover) != eligible:
+        raise RuntimeError("Incomplete 24h turnover coverage")
+    ranked = sorted(eligible, key=lambda sym: (-turnover[sym], sym))[:50]
+    audit["eligible"] = len(ranked)
+    audit["excluded_by_top_n"] = len(eligible) - len(ranked)
+    return ranked, audit
 
 
 def fetch_universe_bars(symbols, now_ms, dynamic):
-    """Read all eligible symbols within one closed-bar window; never silently truncate."""
+    """Read the entire configured top-50 universe within one closed-bar window."""
     if not dynamic:  # explicit fixture/diagnostic calls remain compatible
         for sym in symbols:
             yield sym, fetch_closed_bars(sym, now_ms)

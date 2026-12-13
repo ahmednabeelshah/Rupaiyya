@@ -431,7 +431,7 @@ class TestScannerDiagnostics(Base):
             q.json.return_value = {"symbol":"BTCUSDT","price":"100.05","time":self.NOW}
             self.assertEqual(scanner_5m.entry_quote("BTCUSDT",100,self.NOW),100.05)
 
-    def test_dynamic_universe_without_top_n_cap(self):
+    def test_dynamic_universe_top_50_by_quote_volume(self):
         base = dict(status="TRADING", contractType="PERPETUAL", quoteAsset="USDT",
                     marginAsset="USDT", underlyingType="COIN", onboardDate=0)
         rows = [dict(base, symbol=f"COIN{i}USDT") for i in range(120)]
@@ -442,16 +442,38 @@ class TestScannerDiagnostics(Base):
                  dict(base, symbol="BAD-IDUSDT")]
         response = Mock(status_code=200)
         response.json.return_value = {"symbols": rows}
-        with patch.object(scanner_5m.requests, "get", return_value=response):
-            symbols, audit = scanner_5m.discover_symbols({"COIN3USDT"}, self.NOW)
-        self.assertEqual(len(symbols), 119)
-        self.assertIn("COIN119USDT", symbols)
-        self.assertNotIn("COIN3USDT", symbols)
-        self.assertEqual(audit["eligible"], 119)
+        ticker = Mock(status_code=200)
+        ticker.json.return_value = [
+            {"symbol": f"COIN{i}USDT", "quoteVolume": str(i)}
+            for i in range(120)
+        ] + [{"symbol": "STOCKUSDT", "quoteVolume": "1000000"}]
+        with patch.object(scanner_5m.requests, "get", side_effect=[response, ticker]):
+            symbols, audit = scanner_5m.discover_symbols({"COIN3USDT", "COIN119USDT"}, self.NOW)
+        self.assertEqual(len(symbols), 50)
+        self.assertEqual(symbols, [f"COIN{i}USDT" for i in range(118, 68, -1)])
+        self.assertNotIn("COIN119USDT", symbols)
+        self.assertNotIn("STOCKUSDT", symbols)
+        self.assertEqual(audit["eligible"], 50)
+        self.assertEqual(audit["eligible_before_cap"], 118)
+        self.assertEqual(audit["excluded_by_top_n"], 68)
         self.assertEqual(audit["excluded_other_market"], 2)
         self.assertEqual(audit["excluded_noncrypto"], 1)
         self.assertEqual(audit["unsupported_identity"], 1)
         self.assertEqual(audit["insufficient_listing_history"], 1)
+
+    def test_missing_invalid_or_duplicate_turnover_fails_closed(self):
+        base = dict(status="TRADING", contractType="PERPETUAL", quoteAsset="USDT",
+                    marginAsset="USDT", underlyingType="COIN", onboardDate=0)
+        metadata = Mock(status_code=200)
+        metadata.json.return_value = {"symbols": [dict(base, symbol="BTCUSDT")]}
+        for rows in ([], [{"symbol": "BTCUSDT", "quoteVolume": "NaN"}],
+                     [{"symbol": "BTCUSDT", "quoteVolume": "-1"}],
+                     [{"symbol": "BTCUSDT", "quoteVolume": "1"}]*2):
+            ticker = Mock(status_code=200)
+            ticker.json.return_value = rows
+            with patch.object(scanner_5m.requests, "get", side_effect=[metadata, ticker]):
+                with self.assertRaises(RuntimeError):
+                    scanner_5m.discover_symbols(set(), self.NOW)
 
     def test_universe_discovery_error_does_not_fall_back(self):
         response = Mock(status_code=200)
