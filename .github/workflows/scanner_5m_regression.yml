@@ -9,6 +9,8 @@ on:
       - tests/test_scanner_5m_store.py
       - .github/workflows/scalp_5m.yml
       - .github/workflows/scanner_5m_regression.yml
+      - cloudflare/six-exchange-scanner/**
+      - supabase/migrations/*rupaiyya_do_scanner_atomic_publish.sql
   workflow_dispatch:
 permissions:
   contents: read
@@ -37,3 +39,8 @@ jobs:
           assert 'SCALP_5M_LIVE' in matches[0]['env']
           print('WORKFLOW_WIRING_PASS')
           PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm test
+        working-directory: cloudflare/six-exchange-scanner
