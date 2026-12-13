@@ -222,7 +222,8 @@ class TestScannerDiagnostics(Base):
             ts = latest - (23-i)*300000
             vol = last_volume if i == 23 else 10.0
             buy = taker if i == 23 else 5.0
-            rows.append([ts,100,101,99,100,vol,ts+299999,0,0,buy])
+            close = 98 + i*0.1
+            rows.append([ts,close-0.08,close+0.03,close-0.10,close,vol,ts+299999,0,0,buy])
         return rows
 
     def run_scan(self, rows, publish=False, http=200):
@@ -230,6 +231,7 @@ class TestScannerDiagnostics(Base):
         response.json.return_value = rows
         params = {**scanner_5m.DEFAULT_PARAMS, "symbols": ["BTCUSDT"]}
         with patch.object(scanner_5m.requests, "get", return_value=response), \
+             patch.object(scanner_5m, "entry_quote", return_value=float(rows[-1][4]) if rows else None), \
              patch.object(scanner_5m.time, "time", return_value=self.NOW/1000), \
              patch.object(scanner_5m, "push_fcm_signal") as fcm, \
              patch.object(scanner_5m, "send_telegram") as telegram:
@@ -276,6 +278,50 @@ class TestScannerDiagnostics(Base):
         ts = rows[-1][0]+300000
         rows.append([ts,100,101,99,100,1000,ts+299999,0,0,1000])
         self.assertEqual(self.run_scan(rows)[0]["qualified"], 1)
+
+    def test_unconfirmed_flow_does_not_publish(self):
+        rows = self.candles()
+        rows[-1][1] = rows[-1][4]
+        result, fcm, telegram = self.run_scan(rows, publish=True)
+        self.assertEqual(result["base_qualified"], 1)
+        self.assertEqual(result["rejected_confirmation"], 1)
+        self.assertEqual(result["signal_writes"], 0)
+        self.assertEqual((fcm, telegram), (0, 0))
+
+    def test_persistent_throttle_even_after_signal_closes(self):
+        bucket = self.NOW//300000
+        self.assertTrue(scanner_5m.reserve_publication(bucket, "BTCUSDT_"+str(bucket)))
+        self.assertFalse(scanner_5m.reserve_publication(bucket+1, "ETHUSDT_"+str(bucket+1)))
+        self.assertFalse(scanner_5m.reserve_publication(bucket+5, "ETHUSDT_"+str(bucket+5)))
+        self.assertTrue(scanner_5m.reserve_publication(bucket+6, "ETHUSDT_"+str(bucket+6)))
+
+    def test_only_top_candidate_published(self):
+        rows = self.candles()
+        response = Mock(status_code=200)
+        response.json.return_value = rows
+        params = {**scanner_5m.DEFAULT_PARAMS, "symbols": ["ETHUSDT", "BTCUSDT"]}
+        with patch.object(scanner_5m.requests, "get", return_value=response), \
+             patch.object(scanner_5m, "entry_quote", return_value=rows[-1][4]), \
+             patch.object(scanner_5m.time, "time", return_value=self.NOW/1000), \
+             patch.object(scanner_5m, "push_fcm_signal") as fcm, \
+             patch.object(scanner_5m, "send_telegram"):
+            result = scanner_5m.scan_5m_signals(params, publish=True, now_ms=self.NOW)
+        self.assertEqual(result["qualified"], 2)
+        self.assertEqual(result["ranked_out"], 1)
+        self.assertEqual(result["verified_writes"], 1)
+        self.assertEqual(fcm.call_count, 1)
+        self.assertIn(("signals", "BTCUSDT_"+str(self.NOW//300000)), self.sb.docs)
+
+    def test_stale_or_displaced_quote_rejected(self):
+        q = Mock(status_code=200)
+        with patch.object(scanner_5m.requests, "get", return_value=q), \
+             patch.object(scanner_5m.time, "time", return_value=self.NOW/1000):
+            q.json.return_value = {"symbol":"BTCUSDT","price":"100","time":self.NOW-31000}
+            self.assertIsNone(scanner_5m.entry_quote("BTCUSDT",100,self.NOW))
+            q.json.return_value = {"symbol":"BTCUSDT","price":"101","time":self.NOW}
+            self.assertIsNone(scanner_5m.entry_quote("BTCUSDT",100,self.NOW))
+            q.json.return_value = {"symbol":"BTCUSDT","price":"100.05","time":self.NOW}
+            self.assertEqual(scanner_5m.entry_quote("BTCUSDT",100,self.NOW),100.05)
 
     def test_pause_controls_fail_closed(self):
         with patch.object(scanner_5m.sbdocs, "read", side_effect=RuntimeError("offline")):
