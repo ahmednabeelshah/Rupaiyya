@@ -224,6 +224,63 @@ def manage_open_signals(tickers: dict):
 # 3. Scan only the latest fully closed Binance five-minute bar.
 STEP_MS = 300_000
 PROXY_HEADERS = {"x-region": "ap-northeast-1"}
+QUALITY_POLICY = "directional-confirmation-v1"
+COOLDOWN_BUCKETS = 6  # at most one scanner publication in 30 minutes
+MAX_ENTRY_DRIFT = 0.0015  # candidate policy, not calibrated profitability
+MAX_QUOTE_AGE_MS = 30_000
+
+def quality_confirmation(closed, side):
+    """Conservative hypothesis for diagnostic testing; not an established trading edge."""
+    o, h, l, c = map(float, closed[-1][1:5])
+    prior = [float(k[4]) for k in closed[:-1]]
+    sign = 1 if side == "LONG" else -1
+    if h <= l or sign*(c-o) <= 0 or abs(c-o)/(h-l) < 0.35:
+        return False
+    recent = sum(prior[-6:])/6
+    earlier = sum(prior[-12:-6])/6
+    return (sign*(recent-earlier) > 0 and
+            (c > max(prior[-6:]) if side == "LONG" else c < min(prior[-6:])))
+
+
+def entry_quote(symbol, reference, now_ms):
+    """Fail closed on unknown, stale or materially displaced execution references."""
+    try:
+        r = requests.get(f"{BINANCE_FAPI}/fapi/v1/ticker/price",
+                         params={"symbol": symbol}, headers=PROXY_HEADERS, timeout=5)
+        r.raise_for_status()
+        q = r.json()
+        px, ts = float(q["price"]), int(q["time"])
+        if q.get("symbol") != symbol or not math.isfinite(px) or px <= 0:
+            return None
+        checked_ms = int(time.time()*1000)
+        if not -5000 <= checked_ms-ts <= MAX_QUOTE_AGE_MS:
+            return None
+        if abs(px/reference-1) > MAX_ENTRY_DRIFT or checked_ms//STEP_MS != now_ms//STEP_MS:
+            return None
+        return px
+    except (requests.RequestException, ValueError, TypeError, KeyError, OverflowError):
+        return None
+
+
+def reserve_publication(bucket, sig_id):
+    """Persistent cross-tick throttle; scheduled workflow serializes invocations.
+    Reserve before signal write so ambiguous write failures cannot cause a burst.
+    """
+    state = store.sb.read("app_state", "scanner_5m_quality_state")
+    if state:
+        last = state.get("last_reserved_bucket")
+        if type(last) is not int or last < 0:
+            raise RuntimeError("Invalid quality cooldown state")
+        if bucket-last < COOLDOWN_BUCKETS:
+            return False
+    if store.open_signals():
+        return False
+    record = {"last_reserved_bucket": bucket, "signal_id": sig_id, "policy": QUALITY_POLICY}
+    store.sb.write("app_state", "scanner_5m_quality_state", record, False)
+    if store.sb.read("app_state", "scanner_5m_quality_state") != record:
+        raise RuntimeError("Quality reservation readback failed")
+    return True
+
 
 
 def validate_params(params):
@@ -261,8 +318,8 @@ def closed_window(raw, now_ms):
         ]:
             return None
         for k in rows:
-            close, volume, taker = map(float, (k[4], k[5], k[9]))
-            if not all(map(math.isfinite, (close, volume, taker))) or close <= 0 or not 0 <= taker <= volume:
+            o, h, l, close, volume, taker = map(float, (k[1], k[2], k[3], k[4], k[5], k[9]))
+            if not all(map(math.isfinite, (o, h, l, close, volume, taker))) or not (0 < l <= min(o, close) <= max(o, close) <= h) or not 0 <= taker <= volume:
                 return None
             if int(k[6]) != int(k[0]) + STEP_MS - 1:
                 return None
@@ -276,10 +333,13 @@ def scan_5m_signals(params: dict, publish=False, now_ms=None):
     now_ms = int(time.time()*1000) if now_ms is None else now_ms
     bucket = now_ms // STEP_MS
     evidence = []
+    candidates = []
     stats = dict(mode="LIVE" if publish else "DIAGNOSTIC", configured=len(params["symbols"]),
                  scanned=0, request_failed=0, invalid_or_stale=0, duplicate=0,
                  rejected_volume=0, rejected_taker_ratio=0, invalid_levels=0,
-                 qualified=0, signal_writes=0, verified_writes=0)
+                 base_qualified=0, rejected_confirmation=0, qualified=0, ranked_out=0,
+                 cooldown=0, rejected_quote=0, quality_policy=QUALITY_POLICY,
+                 signal_writes=0, verified_writes=0)
     for sym in params["symbols"]:
         sig_id = f"{sym}_{bucket}"
         if store.exists(sig_id):
@@ -322,43 +382,69 @@ def scan_5m_signals(params: dict, publish=False, now_ms=None):
             row["decision"] = "REJECT_TAKER_RATIO"
             stats["rejected_taker_ratio"] += 1
             continue
-        direction = 1 if side == "LONG" else -1
-        sl = round(last_close*(1-direction*params["sl_pct"]), 6)
-        tp1 = round(last_close*(1+direction*params["tp1_pct"]), 6)
-        tp2 = round(last_close*(1+direction*params["tp2_pct"]), 6)
-        if not (0 < sl < last_close < tp1 <= tp2 if side == "LONG" else
-                0 < tp2 <= tp1 < last_close < sl):
-            row["decision"] = "INVALID_LEVELS"
-            stats["invalid_levels"] += 1
+        stats["base_qualified"] += 1
+        if not quality_confirmation(closed, side):
+            row["decision"] = "REJECT_CONFIRMATION"
+            stats["rejected_confirmation"] += 1
             continue
-        row["decision"] = side
+        row["decision"] = "QUALITY_CANDIDATE"
+        row["side"] = side
         stats["qualified"] += 1
-        if not publish:
-            continue
-        # No delayed/stale publication if the scan crossed the next bar boundary.
-        if int(time.time()*1000)//STEP_MS != bucket:
-            raise RuntimeError("5m scan exceeded closed-bar publication window")
-        created = datetime.now(timezone.utc)
-        payload = {
-            "signal_id": sig_id, "symbol": sym, "base": sym[:-4], "quote": "USDT",
-            "side": side, "market_type": "FUTURES", "exchange": "BINANCE",
-            "timeframe": "5m", "entry": last_close, "entry_price": last_close,
-            "sl": sl, "active_sl": sl, "stop_loss": sl,
-            "tp1": tp1, "tp1_price": tp1, "tp2": tp2, "tp2_price": tp2,
-            "tp1_hit": False, "tbr": round(tbr,4), "vol_z": round(vol_z,2),
-            "global_status": "OPEN", "ttl_seconds": params["ttl_seconds"],
-            "created_at": created, "expires_at": datetime.fromtimestamp(
-                created.timestamp()+params["ttl_seconds"], timezone.utc),
-            "signal_bar_open_ms": int(last[0]),
-        }
-        store.write_signal(sig_id, payload, merge=True)
-        stats["signal_writes"] += 1
-        stored = store.sb.read("signals", sig_id)
-        if stored.get("signal_id") != sig_id or stored.get("global_status") != "OPEN":
-            raise RuntimeError("5m signal readback failed")
-        stats["verified_writes"] += 1
-        push_fcm_signal(sig_id,sym,side,last_close,sl,tp1,tp2,int(params["ttl_seconds"]))
-        send_telegram(f"⚡ <b>{side} {sym}</b> (5m)\nEntry: <code>{last_close}</code>\nSL: <code>{sl}</code> | TP1: <code>{tp1}</code> | TP2: <code>{tp2}</code>")
+        # Ranking is a deterministic heuristic, not a probability of profit.
+        score = min(vol_z, 6.0) * abs(tbr-0.5)
+        candidates.append((score, sym, sig_id, side, last_close, tbr, vol_z, int(last[0]), row))
+    candidates.sort(key=lambda x: (-x[0], x[1]))
+    stats["ranked_out"] = max(0, len(candidates)-1)
+    for candidate in candidates[1:]:
+        candidate[-1]["decision"] = "RANKED_OUT"
+    if candidates:
+        _, sym, sig_id, side, last_close, tbr, vol_z, bar_open, row = candidates[0]
+        row["decision"] = "TOP_CANDIDATE"
+        if publish:
+            # One candidate only. Do not fall through to weaker setups if blocked.
+            if int(time.time()*1000)//STEP_MS != bucket:
+                raise RuntimeError("5m scan exceeded closed-bar publication window")
+            entry = entry_quote(sym, last_close, now_ms)
+            if entry is None:
+                stats["rejected_quote"] += 1
+                row["decision"] = "REJECT_QUOTE"
+            else:
+                direction = 1 if side == "LONG" else -1
+                sl = round(entry*(1-direction*params["sl_pct"]), 6)
+                tp1 = round(entry*(1+direction*params["tp1_pct"]), 6)
+                tp2 = round(entry*(1+direction*params["tp2_pct"]), 6)
+                if not (0 < sl < entry < tp1 <= tp2 if side == "LONG" else
+                        0 < tp2 <= tp1 < entry < sl):
+                    stats["invalid_levels"] += 1
+                    row["decision"] = "INVALID_LEVELS"
+                elif not reserve_publication(bucket, sig_id):
+                    stats["cooldown"] += 1
+                    row["decision"] = "COOLDOWN_OR_OPEN_SIGNAL"
+                else:
+                    if int(time.time()*1000)//STEP_MS != bucket:
+                        raise RuntimeError("5m reservation exceeded publication window")
+                    created = datetime.now(timezone.utc)
+                    payload = {
+                        "signal_id": sig_id, "symbol": sym, "base": sym[:-4], "quote": "USDT",
+                        "side": side, "market_type": "FUTURES", "exchange": "BINANCE",
+                        "timeframe": "5m", "entry": entry, "entry_price": entry,
+                        "sl": sl, "active_sl": sl, "stop_loss": sl,
+                        "tp1": tp1, "tp1_price": tp1, "tp2": tp2, "tp2_price": tp2,
+                        "tp1_hit": False, "tbr": round(tbr,4), "vol_z": round(vol_z,2),
+                        "global_status": "OPEN", "ttl_seconds": params["ttl_seconds"],
+                        "created_at": created, "expires_at": datetime.fromtimestamp(
+                            created.timestamp()+params["ttl_seconds"], timezone.utc),
+                        "signal_bar_open_ms": bar_open, "quality_policy": QUALITY_POLICY,
+                    }
+                    store.write_signal(sig_id, payload, merge=True)
+                    stats["signal_writes"] += 1
+                    stored = store.sb.read("signals", sig_id)
+                    if stored.get("signal_id") != sig_id or stored.get("global_status") != "OPEN":
+                        raise RuntimeError("5m signal readback failed")
+                    stats["verified_writes"] += 1
+                    row["decision"] = "PUBLISHED"
+                    push_fcm_signal(sig_id,sym,side,entry,sl,tp1,tp2,int(params["ttl_seconds"]))
+                    send_telegram(f"⚡ <b>{side} {sym}</b> (5m)\nEntry: <code>{entry}</code>\nSL: <code>{sl}</code> | TP1: <code>{tp1}</code> | TP2: <code>{tp2}</code>")
     # GitHub retains these per-bar observations; no trades or personal data in evidence.
     print("SCANNER_5M_EVIDENCE", json.dumps({"bucket": bucket, "params": {k:v for k,v in params.items() if k in DEFAULT_PARAMS and k != "symbols"}, "markets": evidence}, sort_keys=True, allow_nan=False), flush=True)
     print("SCANNER_5M_RESULT", json.dumps(stats, sort_keys=True), flush=True)
@@ -367,15 +453,18 @@ def scan_5m_signals(params: dict, publish=False, now_ms=None):
 
 def main():
     global store
-    live = os.environ.get("SCALP_5M_LIVE", "").strip().lower() == "true"
+    requested_live = os.environ.get("SCALP_5M_LIVE", "").strip().lower() == "true"
+    # Existing activation switch stays off until the specific new candidate rule
+    # is independently validated. Never implicitly promote from a diagnostic run.
+    live = requested_live and os.environ.get("SCALP_5M_VALIDATED_POLICY", "") == QUALITY_POLICY
     # Do not initialize Firestore in diagnostic mode; health is Supabase-only.
-    store = SignalStore(init_firebase() if live else None)
+    store = SignalStore(init_firebase() if requested_live else None)
     health = lambda **fields: store.write_app_state("scanner_5m_health", fields, merge=False)
     now = int(time.time())
     try:
         params = load_promoted_params()
         validate_params(params)
-        if live:
+        if requested_live:
             r = requests.get(f"{BINANCE_FAPI}/fapi/v1/ticker/24hr", headers=PROXY_HEADERS, timeout=10)
             r.raise_for_status()
             prices = {t["symbol"]:float(t["lastPrice"]) for t in r.json() if "symbol" in t and "lastPrice" in t}
@@ -388,7 +477,9 @@ def main():
                   "NO_VALID_DATA" if stats["scanned"] == 0 and stats["duplicate"] == 0 else
                   "PARTIAL_DATA" if stats["request_failed"] or stats["invalid_or_stale"] else
                   "LIVE_SCAN_COMPLETE" if live else "DIAGNOSTIC_COMPLETE")
-        health(status=status, last_attempt_at=now, completed_at=int(time.time()), source="BINANCE", **stats)
+        health(status=status, last_attempt_at=now, completed_at=int(time.time()), source="BINANCE",
+               publication_requested=requested_live, publication_enabled=live,
+               **stats)
         if status in ("NO_VALID_DATA", "PARTIAL_DATA"):
             raise RuntimeError(status)
     except Exception as e:
