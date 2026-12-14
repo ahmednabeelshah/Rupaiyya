@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "2,7,12,17,22,27,32,37,42,47,52,57 * * * *"
   workflow_dispatch:
+    inputs:
+      validate_distributed:
+        description: 'Run offline distributed scanner validation (no publication)'
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths: ['.github/workflows/scalp_5m.yml']
@@ -16,6 +21,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  distributed-validation:
+    needs: quota-guard
+    if: github.event_name == 'workflow_dispatch' && inputs.validate_distributed == true && needs.quota-guard.outputs.allowed == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/distributed-scanner-validation.yml
+
   quota-guard:
     runs-on: ubuntu-latest
     timeout-minutes: 1
