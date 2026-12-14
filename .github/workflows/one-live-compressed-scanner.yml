@@ -1,0 +1,34 @@
+name: Owner requested one live compressed scanner cycle
+on:
+  push:
+    branches: [feat/distributed-5m-orchestration-20261214]
+    paths:
+      - '.github/workflows/one-live-compressed-scanner.yml'
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-distributed-validation
+  cancel-in-progress: false
+jobs:
+  live:
+    if: github.run_attempt == 1 && github.event.head_commit.message == 'Authorize one live scanner compression verification'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: One bounded real-market cycle and lossless compression
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$(mktemp -d "${RUNNER_TEMP}/scanner-live.XXXXXX")"
+          trap 'rm -rf -- "$d"' EXIT
+          timeout 430s node cloudflare/six-exchange-scanner/scripts/distributed-cycle.mjs live "$d/state.json"
+          test -f "$d/state.json"
+          node cloudflare/six-exchange-scanner/scripts/live-compression-receipt.mjs "$d/state.json"
