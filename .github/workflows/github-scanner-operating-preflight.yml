@@ -1,0 +1,31 @@
+name: GitHub scanner operating preflight (offline)
+on:
+  push:
+    branches: [feat/distributed-5m-orchestration-20261214]
+    paths:
+      - '.github/workflows/github-scanner-operating-preflight.yml'
+      - 'cloudflare/six-exchange-scanner/scripts/github-operating-preflight.mjs'
+      - 'cloudflare/six-exchange-scanner/scripts/github-fixture-pipeline.mjs'
+      - 'cloudflare/six-exchange-scanner/test/github-operating-preflight.test.mjs'
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-github-scanner-preflight
+  cancel-in-progress: false
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Historical capacity projection
+        run: node cloudflare/six-exchange-scanner/scripts/github-operating-preflight.mjs
+      - name: Parallel offline scanner regression
+        working-directory: cloudflare/six-exchange-scanner
+        run: npm test
