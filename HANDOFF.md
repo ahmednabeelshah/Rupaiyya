@@ -1,98 +1,52 @@
-<!-- Standing workflow: read AGENTS.md before resuming. CLAUDE.md and GEMINI.md point to the same instructions. This is a documentation-only update. -->
+# Rupaiyya December 8 backlog handoff
 
-# Rupaiyya scanner handoff — 2026-12-13
+## Institutional paper book
 
-## Six-exchange Durable Object shadow scanner
+On December 9 (IST), the existing main-branch [paper worker](https://github.com/ahmednabeelshah/Rupaiyya/actions/workflows/institutional-paper.yml) completed a manual run [48319006789](https://github.com/ahmednabeelshah/Rupaiyya/actions/runs/48319006789). The worker reported a committed PAPER_ONLY tick with 100,000 virtual USDT, zero open or closed positions and zero new events. A read-only Supabase query independently verified revision 2 and three ledger ticks at 19:32 IST. The configured cron is every five minutes. Workflow history showed the manual run alone, so automatic cron execution is still unverified. No real capital or orders were involved.
 
-Work remains isolated on branch `feat/cloudflare-do-six-exchange-scanner-20261213`, draft PR #25. The canary is live on Workers Free; the account owner supplied dashboard screenshots showing Free plan and no registered payment method. No paid plan, payment details, Vincent service, or existing Binance scanner/workflow was changed.
+## Research
 
-- Worker: `rupaiyya-six-exchange-scanner-canary`
-- Active source deployment: `346eafe5a6554662a31b1bbc0ff70070` (2026-12-13 10:45:21 UTC; content-only deployment, preserving settings and secret values)
-- Durable Object namespace: `31529c5b1e4b4ba9bc78a208aa34322e`
-- Schedule: hourly at minute 0; runtime remains guarded by persisted daily limits.
-- `SCANNER_ENABLED=true`; `PUBLISH_ENABLED=false`. Existing private control-token and Supabase publishable-key bindings are still present. No signal-writing service-role key was introduced.
-- Local tests: `npm test` 26/26 passed. Node syntax checks passed. On PR head `df4f745df3c84d9444257ab4f7009d9feee0d1fa`, GitHub Actions passed: run `49100538766` (six-exchange) and run `49100538770` (existing five-minute scanner regression).
+The [MCP handoff](https://github.com/ahmednabeelshah/rupaiyya-mcp/blob/main/HANDOFF.md) records the ingestion and forward-validation gates. Weekly adaptive learning remains dependent on reconciled input data and verified prospective results.
 
-The scanner implements Binance, Bitget, Gate, KuCoin, MEXC and OKX discovery/trade adapters, untruncated market subscription batching, directional-flow candles, gap-aware candle checkpoints, reconnection, global candidate ranking/deduplication, strict quality gates and Supabase publication fail-closed behavior. No order endpoint exists.
+## Artifact synchronization
 
-## Live feed and candle results
+[Manual sync run 48319136526](https://github.com/ahmednabeelshah/Rupaiyya/actions/runs/48319136526) completed December 9 at 19:40 IST. Logs verified 1,200 already present and 130 newly copied with readback verification, for **1,330 of 2,373 eligible secondary exports** and **1,043 remaining**. The batch used 134,217,593 bytes of the existing 128 MiB transfer limit. No primary exports were eligible for reverse copy. The catalog reported 20 already indexed and two incomplete snapshots, with two missing catalog publications. Direct source and destination listings during the run confirmed partial master v2/v3 receipt coverage. Keep using the existing bounded exchange with immutable receipts and require both zero remaining eligible files and catalog verification before closing synchronization.
 
-Authenticated SQLite status snapshot at **2026-12-13 10:49:35 UTC** (the last captured full feed snapshot):
+## Historical candle archive
 
-| Exchange | Eligible markets discovered | Inventory result | Live socket | Subscription / data |
-|---|---:|---|---|---|
-| Binance | 0 | HTTP 403 | disconnected | unavailable |
-| Bitget | 0 | HTTP 403 | disconnected | unavailable |
-| Gate | 1,019 | OK | connected | 1,019 acknowledged, but only 50 subscribed; 21 subscription messages expected; completion false |
-| KuCoin | 0 at latest refresh (709 earlier) | HTTP 429 | disconnected | close 1011 and 7 reconnect attempts observed in the earlier snapshot; latest inventory is unavailable |
-| MEXC | 1,103 | OK | connected | latest snapshot: 94 acknowledged, only 1 subscribed; 1,103 messages expected; completion false |
-| OKX | 542 | OK | connected | 542 acknowledged, but only 50 subscribed; 11 subscription messages expected; completion false |
+The separate [archive workflow](https://github.com/ahmednabeelshah/Rupaiyya/actions/runs/47489626264) verified native job 135834287349456 and launched run 386397777513151 on December 5. Current results are outside the approved Databricks job status surface. This establishes earlier scheduling only. Current archive completion and deduplication are unverified. The [Bitget anchor workflow](https://github.com/ahmednabeelshah/Rupaiyya/actions/runs/47897709308) verified lineage and saved version 126, reporting that capture had not started.
 
-The market totals are per-exchange inventory counts and can include the same underlying coin on multiple venues. They are not a count of globally deduplicated coins. Three of six sockets were connected at snapshot time, but their subscription-completion fields were false/inconsistent; therefore full feed coverage is **not verified**. Binance, Bitget and KuCoin remain blocked by the observed 403/429/socket failure. Do not promote the canary or stop the legacy Binance scanner.
+A second [manual sync run 48321457975](https://github.com/ahmednabeelshah/Rupaiyya/actions/runs/48321457975) verified 80 new copies, bringing the cumulative total to **1,410 of 2,373**, with **963 remaining**. It published one more catalog snapshot and reported one incomplete snapshot.
 
-The SQLite candle cache contained **996 series / 781,088 bytes** at 10:49 UTC: Gate 538,796 bytes and OKX 242,284 bytes; KuCoin held 2 bytes, while Binance, Bitget and MEXC also held 2-byte empty payloads. Persisted market data was observed for Gate and OKX; the other exchanges did not show a meaningful candle cache. Cache data remained populated across live snapshots, but a controlled restart-and-restore check of the complete cache has not yet been verified.
+[Sync run 48330823247](https://github.com/ahmednabeelshah/Rupaiyya/actions/runs/48330823247) verified another 39 copies at the 128 MiB cap. Cumulative **1,449 of 2,373**, with **924 remaining**. Catalog: 21 indexed previously, one snapshot incomplete and awaiting catalog publication. No reverse transfers were eligible.
 
-The RLS-limited Supabase read succeeded; `supabase_shadow_read_at` was populated at 10:48:34 UTC. It only confirms the existing publishable-key read path and exposed RLS data. Supabase signal writes are disabled, and no signal was published.
 
-## Actual resource use and safeguards
+## December 10 continuation verification
 
-Cloudflare Durable Object Metrics for this namespace (Dec 13, last-24-hour view) showed:
+Independent executor reads confirmed the previous 559,624-row durable total and immutable 80-batch plan (4 complete, 76 OKX pending). No fresh resume authorization was available in this execution context; resume without duplicating the completed batches. Owner reports manual work complete; the historical source permissions require a fresh live preflight because the prior checkpoint is frozen. No new Databricks run was submitted. The original forward checkpoint/result still return HTTP 404; this does not prove terminal run state.
 
-- 131 requests, 0 errors: 103 alarms, 21 HTTP and 7 RPC.
-- 220 GB-sec billable duration.
-- 253k inbound non-hibernatable WebSocket messages and 1k outbound messages.
-- P99 memory 47.81 MB (P50 18.72 MB); P99 CPU time 607 microseconds.
-- 289 SQLite rows read and 833 written. The dashboard displayed 0 B total storage while the private SQLite snapshot measured 641,788 bytes of candle payload; the storage figures do not reconcile, so use the SQL payload count as the observed application-cache footprint and investigate the dashboard discrepancy before scaling.
-- The Workers observability usage endpoint recorded 115 canary Worker events through 10:49 UTC. These are telemetry event counts, not the Durable Object request total above.
+Read-only Supabase verification: institutional PAPER_ONLY ledger revision 3, four ticks, latest committed 2026-12-09 18:21:40 UTC (23:51 IST), 100,000 virtual USDT equity, zero positions and net P&L. Automatic five-minute cadence remains unverified. Existing bounded sync run 48330823247 was re-run as job 148864360819; GitHub accepted it and the exchange step was observed in progress. No new transfer count verified yet. No new schedules, live orders, GPU or paid API work.
 
-At 10:49 UTC the persisted scanner guard reported 1,875,987 active milliseconds today (31.3 minutes), 306,049 counted incoming messages, 111 alarms and 781,088 cache bytes. Cloudflare's separate chart showed 253k inbound non-hibernatable messages at its last refresh; the measurements are sampled differently. The deployment enforces 2 active hours/day, automatic message stop at 900,000 (hard ceiling 1,000,000), 4,000 alarms/day and a 256 MiB cache ceiling. At that snapshot, its request-planning proxy estimated 16,854 request-equivalents/day (306,049/20 + 111 alarms + 1,440 scheduled invocations); at the configured caps it tops out near 50,440/day. This is a local planning estimate, not Cloudflare's billed request count. The 2-hour guard corresponds to 921.6 GB-sec at a 128 MiB allocation, below the documented 13,000 GB-sec/day Free DO allowance, and reserves the rest for existing account services. The temporary minutely trigger used during startup verification has been returned to the hourly schedule.
 
-The API cannot inspect account billing subscriptions (HTTP 403), but the owner-provided dashboard screenshots establish Free/no payment method. Shared account usage was not treated as a guaranteed quota forecast. Do not enable paid services or add billing details.
+## December 13 scanner and signal-delivery continuation
 
-## Remaining blockers and next steps
+The scanner notification mirror defect is now isolated and the exact Firestore index is live. Regression workflow `49084649653` passed 43 tests; index provisioning run `49084679659` logged `USER_TRADES_INDEX_STATE READY`. The latest live Supabase state (08:23:16 UTC) shows 502 Binance instruments scanned, 19 candidates qualified, and zero signal writes or notifications. Earlier unmirrored signals are expired and remain suppressed. Android/device receipt of a fresh signal is not verified because none was published after the index became ready. Six-venue scanning also remains diagnostic-only and incomplete; see [SCALP_5M_HANDOFF.md](research/SCALP_5M_HANDOFF.md) for exact venue coverage.
 
-1. Diagnose exchange HTTP 403/429 causes and KuCoin 1011 reconnect failures without bypassing exchange controls.
-2. Fix subscription state reporting/progression and prove every eligible instrument is acknowledged on every supported feed. Add bounded, exchange-specific subscription pacing where necessary.
-3. Reconcile the SQLite namespace dashboard's 0 B storage display with the measured 641,788-byte payload.
-4. Run a controlled object restart and verify restored candle coverage, then observe reconnection and all six feeds under Free limits.
-5. Keep `PUBLISH_ENABLED=false`; current RLS does not expose protected scanner configuration, and publication requires the already-reviewed additive migration and an authorized service-role binding. Do not broaden RLS or publish signals during shadow verification.
-6. Keep the existing Binance scanner and workflow enabled until complete shadow verification (feed completeness, reconnects, cache restore, ranking/dedup and shared resource use) succeeds.
 
-No paid service or payment method was activated. No real signal or trade was submitted.
+## December 13 — owner execution-first workflow and live top-50 scope
+- Canonical AGENTS.md is now on main, copied unchanged from the owner-approved scanner development branch. Commit 7e7b1ec4316b6d13ed35e9d8a8caa9466a2aa4d7. Read it and the relevant handoff at each continuation; preserve existing authorization and use evidence rather than repeated diagnostics.
+- Owner temporarily limits the live five-minute scanner to top 50 eligible Binance USDT crypto perpetuals by exchange-reported rolling 24h quote turnover. PR #26 merged at c6328daf6e9ed96ed616ca5620994f71026fc6a2 after regression workflow 49120402985 succeeded. On 2026-12-13 14:42:14 UTC, Supabase health independently verified configured=50, scanned=50, status EXPERIMENTAL_LIVE_SCAN_COMPLETE, eligible_before_cap=502, excluded_by_top_n=452. This is a 90.0% reduction in configured market count, not a measured latency/bandwidth reduction. Historical full-universe research is not capped. Existing directional rule, cooldown, expiry and publication controls unchanged.
+- Six-exchange shadow PR #25 remains draft; experimental all-market Cloudflare schedule was removed in the prior turn. Do not resume unrestricted feeds, publish shadow signals or modify Vincent. Alternate diagnostic coverage is separate and not evidence of live production coverage.
+- Reusable primary CPU gateway development is tracked in rupaiyya-mcp draft PR #13, branch feat/reusable-primary-cpu-workloads-20261213. No new authorization or production deployment established. See that branch HANDOFF.md. Continue from this checkpoint, not from an earlier all-market scanner plan.
 
-## Continuation check — 2026-12-13 11:17 UTC
 
-Read-only Cloudflare Durable Object SQL query against the existing canary object (namespace `31529c5b1e4b4ba9bc78a208aa34322e`) returned status and cache rows last updated at **2026-12-13 11:17:20 UTC**. The object had already auto-stopped under its configured message guard; it was not restarted.
+## December 13 — composite paper scanner TLS recovery
+- GitHub run 49124995874 failed in composite_paper_refresh / research (job 151114930457) at sbdocs.read(app_state,catalogue), URLError wrapping SSL UNEXPECTED_EOF_WHILE_READING. Main scanner job 151114930116 succeeded: 50/50, no failed/stale requests, no qualifying signal. Composite alerts skipped because their prerequisite failed; no strategy defect established.
+- Independent Supabase read verified recovery before patch: composite_scanner_health PAPER_READY at 15:06:59 UTC, 72/72 covered, 21 experimental candidates, completed_bar=1797170400. This is paper research only, not validated trading signals.
+- PR #28 merged to main at f03c335a5b2e31acd5ed37246b18f53d575befbb. Adds opt-in bounded GET retries (three attempts, 1s/2s backoff) for transient TLS EOF/reset/timeout and eligible 502/503/504; certificate, auth, rate limits and Retry-After responses fail closed. Composite health/catalogue/decision reads opt in; no write retries, TLS weakening, scope or strategy changes. CI 49126074256 passed 50 tests including six new regressions and workflow wiring. No additional compute or services purchased.
+- Live post-merge scheduled execution and real-world retry event not yet verified. Verify a new run on patched main and fresh paper health; do not force duplicate closed-hour evidence or rerun the old failed commit just to prove the fix.
 
-- Runtime: `enabled=false`, `stopped=true`, `publish_enabled=false`; stop reason `daily_websocket_message_limit`.
-- Guard counters: 3,585,654 active ms today (59.8 minutes); 900,033 inbound messages; 226 alarms; 46,668 request-equivalent planning units. This is the scanner's local estimate, not a Cloudflare billing count. The 900,000 stop threshold was crossed by 33 messages before the snapshot was persisted.
-- SQLite candle cache: 1,132 series / 1,595,980 payload bytes. Per exchange: Binance 2 bytes, Bitget 2, Gate 916,070, KuCoin 216, MEXC 2, OKX 679,688. Thus meaningful candle data remained only for Gate and OKX; this read does not prove restore after restart.
-- Feed status remains incomplete: Binance and Bitget discovery HTTP 403; KuCoin discovery HTTP 429, 27 reconnects, close 1006; Gate 1,019 markets, 50 subscribed with 1,019 acknowledgements; MEXC 1,103 markets, 1 subscribed with 137 acknowledgements before close; OKX 542 markets, 50 subscribed with 542 acknowledgements. All sockets were disconnected at the stopped snapshot.
-- Account billing usage API still returns 403 for missing `billing:read`; the owner-confirmed Free/no-payment-method state remains the plan evidence. No paid service was activated.
-- PR head `13953bb5c469d306a53a06c5de89fbf0bbaf5ae2`: six-exchange Actions run `49100703792` and legacy five-minute scanner regression `49100703795` both completed successfully.
 
-No restart, exchange restriction workaround, production-scanner change, Supabase write, signal publication, or deployment was attempted. Continuous five-minute full-universe coverage is **not sustainable or verified** under observed Free-plan traffic and the current per-day scanner runtime/message caps. A controlled restore test and all feed blockers remain open.
-
-## Follow-up source work
-
-The branch now consumes final Binance five-minute kline bars with native total and taker-buy volume; malformed or provisional bars fail closed. Inventory HTTP 403 backs off for one hour; HTTP 429 honors bounded Retry-After (or 15 minutes). KuCoin public-token 429 also delays reconnection. Messages from replaced sockets no longer update live feed state. The new focused cooldown regression and prior scanner suite pass locally (28 tests). These changes are **source only** and have not been deployed.
-
-The previously measured 900,033 messages in 59.8 active minutes imply approximately 21.7 million messages per 24 hours if that earlier trade-stream load continued. This is a scenario projection, not a post-change benchmark or a Cloudflare billed request total. Binance inventory was unavailable during that run, so its candle optimization has no measured reduction yet. The remaining five venues' documented candle feeds do not establish a trustworthy taker-buy volume field; their native trade data remains necessary for the current directional quality rule. Do not increase daily guards or promote the canary based on this projection. Discovery 403, complete subscriptions and continuous Free-plan feasibility remain unresolved.
-
-### Per-exchange guard increment
-
-Each venue now has a persisted 150,000-message-per-UTC-day stop, including heartbeats and subscription replies. At the limit its socket closes normally, its subscription readiness fails closed, and reconnect attempts pause until the next UTC day. The existing 900,000-message global guard remains in effect. This bounds one noisy venue without replacing genuine directional volume with incomplete samples. Local regression: 29/29 tests passed, including counter restoration after a simulated object restart. The six-venue message ceiling is 900,000/day; at the scanner's existing planning conversion that is 45,000 message request-equivalents plus up to 4,000 alarms and 1,440 control invocations. These are upper-bound planning figures, not measured Cloudflare billing or proof of five-minute coverage. No live deployment or new market-feed measurements were made while the existing canary's daily guard was exhausted.
-
-### Feed correctness and acquisition review
-
-Gate trade frames now retain every trade in the exchange batch. KuCoin requests the acknowledgements its subscription loop waits for. Bitget accepts successful subscribe frames with an omitted or zero code. Obsolete connections cannot overwrite current feed status on close. SQLite checkpoint serialization now runs once per venue per flush, down from twice. Local regressions passed 31/31.
-
-Gate documents per-contract REST taker totals and Bitget documents a futures taker buy/sell endpoint. Gate's published WebSocket contract stats schema illustrates a taker ratio without the two raw totals. A Gate REST sweep of 1,019 markets once per closed five-minute bucket would require 293,472 stats calls/day, or 586,944 with separate OHLC calls, before retries and inventory. The prior live partial feed measured 900,033 inbound messages in 59.8 minutes, giving about 21.7 million/day at that observed rate. The revised source has no live traffic measurements. The published aggregates require validation of interval boundaries, volume units, freshness and universe coverage before they can feed the existing quality filter.
-
-### Two-stage evaluation
-
-The deployed entrypoint's source now runs a pure OHLCV shortlist before reading directional volume from the existing candle cache, then applies quote freshness and global ranking. Confirmation requires a matching bucket and finite buy and sell volumes that reconcile to the OHLCV total. The synthetic six-venue regression reproduced all 753 original candidates over 3,000 markets with 1,129 directional reads, down 62.4% from reading every market. All 32 local tests passed. Different exchange candle feeds still need parity checks before Stage 1 can rely on them. Acquisition still uses the existing streams, so the shortlist benchmark does not establish a live resource saving. Discovery 403s and complete five-minute Free-plan feasibility remain open.
-
-### Bounded Gate HTTP acquisition probe
-
-Run the read-only probe with `node cloudflare/six-exchange-scanner/scripts/gate-rest-shadow.mjs BTC_USDT ETH_USDT`. It uses the two-stage evaluator with Gate OHLCV and taker stats callbacks and reports requests, decoded payload bytes and timing. A live BTC parity check retrieved 24 closed bars. For bucket 1797169800000, candle volume was 5,455,770 contracts and directional stats summed to 4,977,253, so these inputs cannot confirm that bucket. Two requests transferred 3,795 decoded body bytes in 9.85 seconds from the executor. The official Binance and Bitget discovery URLs returned HTTP 200 from that same executor. Earlier Cloudflare HTTP 403 results still require a Cloudflare-side check. Existing Worker acquisition and publication settings were preserved. The 32 scanner regression tests passed.
+## December 14 — system-wide legacy scanner trade closure
+- PR #29 merged ac25816d066832d59200f9e3227369c5b66f3111; regression run 49185940544 passed 54 tests. Live repair run 49185992656 / job 151309656331 succeeded at 00:36:04 UTC: bounded index fallback, 27 signal mirrors repaired, zero target active documents found in user_trades alone. Supabase independently confirmed pending=0, terminal=27, open=1, including all five reported signal IDs. This did not establish that every Android user trade was closed.
+- Inspected actual Android source archive blob f8a416d73ecf699904b8227a048ee63794a48a27 in rupaiyya-apk-build: TradingRepository reads primary users/{uid}/user_trades and older user_signals, supports ACTIVE/OPEN/CONFIRMED and doc-ID fallback; active_signal_ids is canonical slot membership. TradeLive displays closure from closedAt and closeReason when events absent. toLegacy currently does not parse detailed events. PR #30 merged cd8fced8428591f666a97488ba1973b94a7e5c88 after regression run 49186630773 passed 56 tests. Both collections and legacy active variants now included; scope every five-minute scanner coin, not only screenshots; actual user slot membership is deduplicated and count recomputed atomically. No closed/manual records overwritten; no fabricated historical stop fills. Fresh one-off repair must verify both inventories. Bounded 1000 records per collection; if incomplete, fail closed rather than mark pending cleared. Other strategy pipelines and manual positions are separate. No APK update or detailed event parsing verified; no real orders or changes to scanner top-50 selection.
