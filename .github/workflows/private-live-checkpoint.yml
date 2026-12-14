@@ -33,7 +33,6 @@ jobs:
       PGHOST: ${{ vars.SCANNER_CHECKPOINT_PGHOST }}
       PGDATABASE: postgres
       PGSSLMODE: verify-full
-      PGSSLROOTCERT: ${{ runner.temp }}/scanner-ca.pem
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,6 +48,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+          export PGSSLROOTCERT="$RUNNER_TEMP/scanner-ca.pem"
           test -n "$CA" && test -n "$SEED_PASSWORD" && test -n "$RECOVERY_PASSWORD"
           printf '%s\n' "$CA" > "$PGSSLROOTCERT"
           command -v psql
@@ -62,6 +62,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+          export PGSSLROOTCERT="$RUNNER_TEMP/scanner-ca.pem"
           d="$(mktemp -d)"
           trap 'rm -rf -- "$d"' EXIT
           env -u PGPASSWORD timeout 430s node cloudflare/six-exchange-scanner/scripts/distributed-cycle.mjs live "$d/state.json"
@@ -78,7 +79,6 @@ jobs:
       PGHOST: ${{ vars.SCANNER_CHECKPOINT_PGHOST }}
       PGDATABASE: postgres
       PGSSLMODE: verify-full
-      PGSSLROOTCERT: ${{ runner.temp }}/scanner-ca.pem
       PGUSER: scanner_checkpoint_live_runner_v1
       EXPECTED_BAR: ${{ needs.seed.outputs.bar }}
       EXPECTED_WINDOWS: ${{ needs.seed.outputs.windows }}
@@ -96,6 +96,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+          export PGSSLROOTCERT="$RUNNER_TEMP/scanner-ca.pem"
           test -n "$CA" && test -n "$PGPASSWORD"
           printf '%s\n' "$CA" > "$PGSSLROOTCERT"
           d="$(mktemp -d)"
