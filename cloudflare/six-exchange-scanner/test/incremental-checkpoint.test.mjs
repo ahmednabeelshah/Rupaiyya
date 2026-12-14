@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {makeFrame,applyFrame,syncCheckpoint,appendCheckpoint,budgetProjection,STEP,SEGMENT} from "../scripts/incremental-checkpoint.mjs";
+import {gzipSync,gunzipSync} from "node:zlib";
+import {makeFrame,applyFrame,syncCheckpoint,appendCheckpoint,budgetProjection,STEP,SEGMENT,DELTA_MAX} from "../scripts/incremental-checkpoint.mjs";
 import {postgresJournal} from "../scripts/postgres-journal.mjs";
 const start=1797222900000;
 const enc=p=>Buffer.from(JSON.stringify({digest:createHash("sha256").update(JSON.stringify(p)).digest("hex"),payload:p}));
@@ -49,4 +50,26 @@ test("scoped TLS transport rejects privilege or mode mismatch and suppresses sec
  await assert.rejects(()=>r.read("fixture",0),/scope/);
  assert.throws(()=>postgresJournal({mode:"live",access:"read",env:{...env,PGUSER:"postgres"}}),/credentials/);
  assert.throws(()=>postgresJournal({mode:"live",access:"read",env:{...env,PGSSLMODE:"require"}}),/credentials/);
+});
+
+test("large metadata churn uses exact bounded sparse delta rather than full replacement",()=>{
+ const a=fixture(4136),p=JSON.parse(fixture(4136,1)).payload;
+ // Corrections and metadata changes force full-window replacements in v1.
+ for(let i=0;i<700;i++){p.rows[i].market.symbol+="X";p.rows[i].bars[4].volume+=1;}
+ const b=enc(p);
+ const before=JSON.parse(a).payload;
+ const legacy=gzipSync(Buffer.from(JSON.stringify({version:1,bar:p.bar,ops:p.rows.map((r,i)=>i<700?[null,r]:[i,r.bars[23]])})));
+ assert.ok(legacy.length>DELTA_MAX,"fixture must exercise over-budget fallback");
+ const f=makeFrame({mode:"fixture",revision:2,previous:a,next:b});
+ assert.ok(f.packed.length<=DELTA_MAX);
+ assert.deepEqual(applyFrame(f,a),b);
+ console.log("DELTA_CHURN_FIXTURE "+JSON.stringify({legacy_bytes:legacy.length,corrected_bytes:f.packed.length,windows:4136,synthetic:true}));
+});
+test("incompressible new history refuses before writing and retains prior checkpoint",async()=>{
+ const a=fixture(6),p=JSON.parse(fixture(4136,1)).payload;
+ for(const r of p.rows)for(const b of r.bars)b.volume=parseInt(createHash("sha256").update(r.market.native+":"+b.open_ms).digest("hex").slice(0,12),16);
+ let writes=0;const store={append:async()=>{writes++;return 2}};
+ await assert.rejects(()=>appendCheckpoint(store,"fixture",{revision:1,raw:a},enc(p)),/frame exceeds budget/);
+ assert.equal(writes,0);
+ assert.deepEqual(applyFrame(makeFrame({mode:"fixture",revision:1,next:a})),a);
 });

@@ -1,11 +1,36 @@
 // Exact, bounded rolling-window checkpoint journal. No acquisition or publication.
 import {createHash} from "node:crypto";
-import {gzipSync,gunzipSync} from "node:zlib";
+import {gzipSync,gunzipSync,brotliCompressSync,brotliDecompressSync,constants} from "node:zlib";
 import {validateRecoveryRaw} from "./checkpoint-recovery.mjs";
 export const STEP=300000,SEGMENT=48,SNAPSHOT_MAX=2*1024*1024,DELTA_MAX=128*1024,RAW_MAX=256*1024*1024;
 const assert=(x,m)=>{if(!x)throw Error(m)};
 const hash=b=>createHash("sha256").update(b).digest("hex");
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+// Explicit alternate delta envelope; legacy gzip snapshots/deltas remain readable.
+const BR_MAGIC=Buffer.from("RBD2");
+const capped=(packed,kind)=>packed.length<=(kind==="snapshot"?SNAPSHOT_MAX:DELTA_MAX);
+function packDelta(raw,prior,p,old){
+ const legacy=gzipSync(raw);
+ if(capped(legacy,"delta"))return legacy;
+ // Preserve the exact row order and every changed candle; no approximate prices,
+ // dropped markets, arbitrary snapshot fallback, or increased transfer allowance.
+ const ops=p.rows.map(r=>{
+  const i=old.get(key(r)),o=prior.rows[i];
+  if(!o)return [null,r];
+  const changes=[];
+  for(let j=0;j<23;j++)if(!same(o.bars[j+1],r.bars[j]))changes.push([j,r.bars[j]]);
+  if(!changes.length&&same(o.market,r.market))return [i,r.bars[23]];
+  const patch=[i,r.bars[23],changes,same(o.market,r.market)?null:r.market];
+  // The expanded patch must reproduce exact JSON; otherwise keep full row.
+  const bars=[...o.bars.slice(1),r.bars[23]];
+  for(const [j,b] of changes)bars[j]=b;
+  const reconstructed={market:patch[3]??o.market,bars};
+  return same(reconstructed,r)&&JSON.stringify(patch).length<JSON.stringify([null,r]).length?patch:[null,r];
+ });
+ const sparse=Buffer.from(JSON.stringify({version:2,bar:p.bar,ops}));
+ const candidates=[legacy,gzipSync(sparse,{level:9}),Buffer.concat([BR_MAGIC,brotliCompressSync(sparse,{params:{[constants.BROTLI_PARAM_QUALITY]:5}})])];
+ return candidates.reduce((a,b)=>b.length<a.length?b:a);
+}
 const key=r=>r.market.exchange+":"+r.market.native;
 const modeOk=m=>m==="fixture"||m==="live";
 const envelope=p=>Buffer.from(JSON.stringify({digest:hash(JSON.stringify(p)),payload:p}));
@@ -24,7 +49,7 @@ export function makeFrame({mode,revision:rev,previous=null,next}){
  const p=parse(next,mode),prior=previous?parse(previous,mode):null;
  assert((rev===1&&!prior)||(rev>1&&prior&&p.bar===prior.bar+STEP),"checkpoint sequence");
  const kind=frameKind(rev),base=prior?hash(previous):null,result=hash(next);
- let raw=next;
+ let raw=next,packed;
  if(kind==="delta"){
   const old=new Map(prior.rows.map((r,i)=>[key(r),i]));
   // Order of operations is the exact new inventory. Missing markets are removed,
@@ -34,28 +59,45 @@ export function makeFrame({mode,revision:rev,previous=null,next}){
    return o&&same(o.market,r.market)&&same(o.bars.slice(1),r.bars.slice(0,-1))?[i,r.bars.at(-1)]:[null,r];
   });
   raw=Buffer.from(JSON.stringify({version:1,bar:p.bar,ops}));
+  packed=packDelta(raw,prior,p,old);
  }
- const packed=gzipSync(raw);
- assert(packed.length<=(kind==="snapshot"?SNAPSHOT_MAX:DELTA_MAX),"checkpoint frame exceeds budget");
+ packed??=gzipSync(raw);
+ if(!capped(packed,kind)){
+  const error=Error("checkpoint frame exceeds budget");
+  error.packedBytes=packed.length;
+  throw error;
+ }
  return {mode,revision:rev,bar:p.bar,kind,base_digest:base,result_digest:result,packed_digest:hash(packed),packed};
 }
 export function applyFrame(frame,previous=null){
  assert(modeOk(frame.mode)&&frame.kind===frameKind(frame.revision)&&Number.isSafeInteger(frame.bar)&&frame.bar>0&&frame.bar%STEP===0,"frame metadata");
  assert(Buffer.isBuffer(frame.packed)&&frame.packed.length>0&&frame.packed.length<=(frame.kind==="snapshot"?SNAPSHOT_MAX:DELTA_MAX)&&hash(frame.packed)===frame.packed_digest,"frame digest or cap");
- const raw=gunzipSync(frame.packed,{maxOutputLength:RAW_MAX});
+ const alternate=frame.packed.subarray(0,BR_MAGIC.length).equals(BR_MAGIC);
+ assert(!alternate||frame.kind==="delta","alternate snapshot refused");
+ const raw=alternate?brotliDecompressSync(frame.packed.subarray(BR_MAGIC.length),{maxOutputLength:RAW_MAX}):gunzipSync(frame.packed,{maxOutputLength:RAW_MAX});
  if(previous)assert(hash(previous)===frame.base_digest&&parse(previous,frame.mode).bar+STEP===frame.bar,"frame predecessor");
  else assert(frame.kind==="snapshot","snapshot required");
  let next=raw;
  if(frame.kind==="delta"){
   assert(previous,"delta requires predecessor");
   const p=parse(previous,frame.mode),d=JSON.parse(raw.toString("utf8"));
-  assert(d.version===1&&d.bar===frame.bar&&Array.isArray(d.ops),"delta metadata");
+  assert((d.version===1||d.version===2)&&(!alternate||d.version===2)&&d.bar===frame.bar&&Array.isArray(d.ops),"delta metadata");
   const seen=new Set();
   const rows=d.ops.map(op=>{
-   assert(Array.isArray(op)&&op.length===2,"delta operation");
-   if(op[0]===null)return op[1];
+   assert(Array.isArray(op)&&(op.length===2||(d.version===2&&op.length===4)),"delta operation");
+   if(op[0]===null){assert(op.length===2,"replacement operation");return op[1];}
    const i=op[0];assert(Number.isSafeInteger(i)&&i>=0&&i<p.rows.length&&!seen.has(i),"delta index");seen.add(i);
-   const old=p.rows[i];return {market:old.market,bars:[...old.bars.slice(1),op[1]]};
+   const old=p.rows[i];const bars=[...old.bars.slice(1),op[1]];
+   if(op.length===2)return {market:old.market,bars};
+   assert(Array.isArray(op[2])&&op[2].length<=23&&(op[3]===null||(op[3]&&typeof op[3]==="object"&&!Array.isArray(op[3]))),"delta patch");
+   let last=-1;
+   for(const change of op[2]){
+    assert(Array.isArray(change)&&change.length===2&&Number.isSafeInteger(change[0])&&change[0]>last&&change[0]<23,"delta patch index");
+    last=change[0];bars[last]=change[1];
+   }
+   const market=op[3]??old.market;
+   assert(key({market})===key(old),"delta market identity");
+   return {market,bars};
   });
   next=envelope({version:1,fixture:p.fixture,bar:frame.bar,rows});
  }
