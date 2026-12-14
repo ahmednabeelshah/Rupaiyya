@@ -24,7 +24,7 @@ jobs:
       - name: One-shot commit gate
         id: gate
         run: |
-          if [ "$(git log -1 --format=%s)" = "Verify Gate timestamp repair and delayed OKX reconciliation once" ]; then
+          if [ "$(git log -1 --format=%s)" = "Verify exact bounded directional recovery once" ]; then
             echo 'execute=true' >> "$GITHUB_OUTPUT"
           else
             echo 'execute=false' >> "$GITHUB_OUTPUT"
@@ -33,6 +33,6 @@ jobs:
       - name: Offline regression gate
         if: steps.gate.outputs.execute == 'true'
         run: npm test
-      - name: Bounded Gate timestamp and delayed OKX reconciliation
+      - name: Bounded directional recovery on previously accessible venues
         if: steps.gate.outputs.execute == 'true'
-        run: timeout 400s node scripts/live-candle-stream-parity.mjs
+        run: timeout 400s node scripts/live-directional-recovery.mjs
