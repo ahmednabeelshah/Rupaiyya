@@ -91,3 +91,19 @@ test("verified closed stream updates complete warm window without REST request",
   assert.equal((await c.readCandles(m,now)).at(-1).open_ms,latest);
   assert.equal(c.metrics.OKX.stream_hits,1);assert.equal(c.metrics.OKX.stage1_requests,0);
 });
+
+test("Gate live fractional-second REST timestamps normalize to milliseconds",async()=>{
+  const open=1797216000000;
+  const market={exchange:"GATE",native:"ETH_USDT"};
+  const c=createHybridVenueClient({fetcher:async url=>{
+    const p=new URL(url).searchParams;
+    return new Response(JSON.stringify(p.get("limit")==="1"?
+      [{price:"1484.26",create_time_ms:1797216303.614,contract:market.native}]:
+      [{id:"1",create_time_ms:1797216001.123,size:"3",contract:market.native},
+       {id:"2",create_time_ms:1797216002000,size:"-2",contract:market.native},
+       {id:"3",create_time_us:1797216300000000,size:"8",contract:market.native}]));
+  }});
+  const d=await c.readDirectional(market,open);
+  assert.equal(d.buy_volume,3);assert.equal(d.sell_volume,2);
+  assert.equal((await c.readQuote(market)).ts,1797216303614);
+});
