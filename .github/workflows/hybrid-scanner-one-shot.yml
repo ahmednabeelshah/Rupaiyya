@@ -24,7 +24,7 @@ jobs:
       - name: One-shot commit gate
         id: gate
         run: |
-          if [ "$(git log -1 --format=%s)" = "Verify decimal Gate sizes and bounded OKX history pagination" ]; then
+          if [ "$(git log -1 --format=%s)" = "Probe native OKX aggregate and KuCoin Pro acquisition" ]; then
             echo 'execute=true' >> "$GITHUB_OUTPUT"
           else
             echo 'execute=false' >> "$GITHUB_OUTPUT"
@@ -33,6 +33,6 @@ jobs:
       - name: Offline regression gate
         if: steps.gate.outputs.execute == 'true'
         run: npm test
-      - name: Bounded directional recovery on previously accessible venues
+      - name: Bounded native acquisition on previously accessible venues
         if: steps.gate.outputs.execute == 'true'
-        run: timeout 400s node scripts/live-directional-recovery.mjs
+        run: timeout 400s node scripts/live-native-acquisition.mjs
