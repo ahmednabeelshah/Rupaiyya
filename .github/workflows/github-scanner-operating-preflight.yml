@@ -9,6 +9,9 @@ on:
       - 'cloudflare/six-exchange-scanner/test/github-operating-preflight.test.mjs'
       - 'cloudflare/six-exchange-scanner/scripts/hourly-history-archive.mjs'
       - 'cloudflare/six-exchange-scanner/test/hourly-history-archive.test.mjs'
+      - 'cloudflare/six-exchange-scanner/scripts/history-storage-adapters.mjs'
+      - 'cloudflare/six-exchange-scanner/test/history-storage-adapters.test.mjs'
+      - 'cloudflare/six-exchange-scanner/sql/private-hourly-history-manifest-v1.sql'
 permissions:
   contents: read
 concurrency:
