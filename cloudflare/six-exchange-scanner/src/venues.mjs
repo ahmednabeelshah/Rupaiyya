@@ -75,6 +75,7 @@ function validBar(bar) {
     bar.open_ms % STEP_MS === 0 &&
     [bar.open, bar.high, bar.low, bar.close, bar.volume].every(Number.isFinite) &&
     bar.low > 0 &&
+    bar.open > 0 && bar.close > 0 && bar.high >= bar.low &&
     bar.volume >= 0 &&
     bar.low <= Math.min(bar.open, bar.close) &&
     bar.high >= Math.max(bar.open, bar.close)
@@ -148,6 +149,8 @@ export function createHybridVenueClient(options = {}) {
         rate_limits: 0,
         errors: 0,
         cache_hits: 0,
+        incremental_reads: 0,
+        cold_reads: 0,
         elapsed_ms: 0,
         discovery_status: null,
         discovery_source: null,
@@ -279,7 +282,9 @@ export function createHybridVenueClient(options = {}) {
   async function readCandles(market, nowMs = Date.now()) {
     const latestOpenMs = Math.floor(nowMs / STEP_MS) * STEP_MS - STEP_MS;
     const key = market.exchange + ":" + market.native;
-    const cached = candleCache.get(key) || null;
+    const prior = candleCache.get(key) || null;
+    const cached = Array.isArray(prior) && prior.length===24 && Number.isSafeInteger(prior.at(-1)?.open_ms)
+      ? mergeRollingCandles([],prior,prior.at(-1).open_ms) : null;
     const canIncremental =
       Array.isArray(cached) &&
       cached.length >= 23 &&
@@ -291,6 +296,7 @@ export function createHybridVenueClient(options = {}) {
       return cached;
     }
     const fetchBars = canIncremental ? 4 : 26;
+    metrics[market.exchange][canIncremental ? "incremental_reads" : "cold_reads"]++;
     const endMs = latestOpenMs + STEP_MS;
     const startMs = endMs - fetchBars * STEP_MS;
 
@@ -301,6 +307,7 @@ export function createHybridVenueClient(options = {}) {
           symbol: market.native,
           interval: "5m",
           limit: String(fetchBars),
+          endTime: String(endMs-1),
         })}`,
         { stage: 1 },
       );

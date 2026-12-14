@@ -6,6 +6,7 @@ import {
 import { readScannerConfiguration, publishCandidate } from "./supabase.mjs";
 import { createHybridVenueClient } from "./venues.mjs";
 import { HybridShadowCycle } from "./hybrid-runtime.mjs";
+import { HybridCandleCache } from "./hybrid-cache.mjs";
 
 const HOSTS = new Set([
   "fstream.binance.com","api.binance.com","ws.bitget.com","api.bitget.com",
@@ -110,6 +111,7 @@ export class ScannerDO {
     this.stoppingForBudget=false;
     this.hybridMode=env.HYBRID_SHADOW_ENABLED==="true";
     this.hybridCycle=null; this.hybridBusy=false;
+    this.hybridCache=new HybridCandleCache(this.ctx.storage.sql); this.legacyCacheBytes=0;
     this.ready=this.ctx.blockConcurrencyWhile(async()=>{await this.initialize();});
   }
   async initialize(){
@@ -139,8 +141,12 @@ export class ScannerDO {
         }
       } catch { this.failures.cache_restore=(this.failures.cache_restore||0)+1; }
     }
-    this.budget.cache_bytes=this.ctx.storage.sql.exec("SELECT payload FROM scanner_cache").toArray()
+    this.legacyCacheBytes=this.ctx.storage.sql.exec("SELECT payload FROM scanner_cache").toArray()
       .reduce((sum,row)=>sum+new TextEncoder().encode(row.payload||"").byteLength,0);
+    try { this.hybridCache.initialize(Math.max(0,MAX_CACHE_BYTES-this.legacyCacheBytes)); }
+    catch(e) { this.failures.hybrid_cache_restore=(this.failures.hybrid_cache_restore||0)+1;
+      this.budget.stop_reason="daily_cache_size_limit"; }
+    this.budget.cache_bytes=this.legacyCacheBytes+this.hybridCache.persistedSize;
     if(this.budget.cache_bytes>MAX_CACHE_BYTES)this.budget.stop_reason="daily_cache_size_limit";
     const savedStatus=this.ctx.storage.sql.exec("SELECT payload FROM scanner_status WHERE singleton=1").toArray()[0];
     if(savedStatus) {
@@ -216,7 +222,8 @@ export class ScannerDO {
         paused:this.pausedCounts[x]||0,acknowledged:this.feed[x]?.acked?.size||0,last_close_code:this.feed[x]?.last_close_code||null,
         subscription_complete:!!this.feed[x]?.subscribed_ack&&this.feed[x]?.subscribed===(this.markets[x]?.length||0)&&
           this.feed[x]?.acked?.size===(this.markets[x]?.length||0),last_error:this.feed[x]?.last_error||null}])),
-      last_scan:this.lastScanMetrics||null,cache_series:this.candles.size,paused_symbols:this.pausedSymbols.size,started_at:this.startedAt||null,
+      last_scan:this.lastScanMetrics||null,cache_series:this.candles.size,
+      hybrid_cache:{series:this.hybridCache.size,persisted_bytes:this.hybridCache.persistedSize,rows_written_since_restore:this.hybridCache.rowsWritten,rejected_on_restore:this.hybridCache.rejected},paused_symbols:this.pausedSymbols.size,started_at:this.startedAt||null,
       supabase_shadow_read_at:this.supabaseReadAt||null,
       resource_guard:{plan_target:"workers_free",utc_day:this.budget.day,active_ms_today:this.activeMsToday(),
         max_active_ms_per_day:MAX_ACTIVE_MS_PER_DAY,incoming_messages_today:this.budget.incoming_messages,
@@ -571,8 +578,9 @@ export class ScannerDO {
     const payloads=Object.fromEntries(EXCHANGES.map(ex=>[ex,JSON.stringify(byExchange[ex])]));
     const encoder=new TextEncoder();
     const totalBytes=Object.values(payloads).reduce((sum,payload)=>sum+encoder.encode(payload).byteLength,0);
-    this.budget.cache_bytes=totalBytes;
-    if(totalBytes>MAX_CACHE_BYTES)throw new Error("scanner cache exceeds Free resource ceiling");
+    this.legacyCacheBytes=totalBytes;
+    this.budget.cache_bytes=totalBytes+this.hybridCache.persistedSize;
+    if(this.budget.cache_bytes>MAX_CACHE_BYTES)throw new Error("scanner cache exceeds Free resource ceiling");
     const now=timeNow();
     for(const ex of EXCHANGES) {
       const payload=payloads[ex];
@@ -618,6 +626,15 @@ export class ScannerDO {
     return {candidate_count:ranked.length,published,signal_id:published?payload.signal_id:null};
   }
   async saveHybridStatus(){
+    try {
+      const persisted=this.hybridCache.flush(Math.max(0,MAX_CACHE_BYTES-this.legacyCacheBytes));
+      this.budget.cache_bytes=this.legacyCacheBytes+persisted.bytes;
+      if(persisted.rows_written)this.budget.cache_flushes++;
+    } catch(e) {
+      this.budget.stop_reason="daily_cache_size_limit";
+      if(this.hybridCycle){this.hybridCycle.reason="hybrid_cache_limit";this.hybridCycle.phase="done";}
+      this.failures.hybrid_cache_flush=(this.failures.hybrid_cache_flush||0)+1;
+    }
     if(this.hybridCycle) this.lastScanMetrics=this.hybridCycle.summary();
     if(this.lastScanMetrics?.mode==="hybrid_shadow"&&!this.enabled&&this.lastScanMetrics.phase!=="done") {
       this.lastScanMetrics={...this.lastScanMetrics,phase:"done",complete:false,reason:this.budget.stop_reason||"operator_stop"};
@@ -633,7 +650,7 @@ export class ScannerDO {
         const config=await readScannerConfiguration(this.env);
         this.supabaseReadAt=timeNow();
         this.pausedSymbols=config.paused;
-        this.hybridCycle=new HybridShadowCycle(createHybridVenueClient({maxAttempts:1}),timeNow(),
+        this.hybridCycle=new HybridShadowCycle(createHybridVenueClient({maxAttempts:1,candleCache:this.hybridCache}),timeNow(),
           validateParams({...DEFAULT_PARAMS,...config.params}),config.paused);
       }
       if(!this.enabled||this.stopped) return;
