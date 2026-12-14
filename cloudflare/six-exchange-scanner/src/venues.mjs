@@ -143,6 +143,8 @@ export function createHybridVenueClient(options = {}) {
         quote_requests: 0,
         proxy_requests: 0,
         bytes: 0,
+        content_length_bytes: 0,
+        content_length_unknown: 0,
         rate_limits: 0,
         errors: 0,
         cache_hits: 0,
@@ -160,8 +162,10 @@ export function createHybridVenueClient(options = {}) {
     maxAttempts = Math.min(maxAttempts, options.maxAttempts ?? 2);
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (blockedVenues.has(exchange)) throw blockedVenues.get(exchange);
+      if (Date.now() >= (options.deadlineMs ?? Infinity)) throw new Error("Hybrid wall-time budget exhausted");
       if (remainingRequests <= 0) throw new Error("Hybrid request budget exhausted");
       await limiter.wait();
+      if (Date.now() >= (options.deadlineMs ?? Infinity)) throw new Error("Hybrid wall-time budget exhausted");
       if (blockedVenues.has(exchange)) throw blockedVenues.get(exchange);
       if (remainingRequests <= 0) throw new Error("Hybrid request budget exhausted");
       remainingRequests--;
@@ -172,11 +176,14 @@ export function createHybridVenueClient(options = {}) {
       try {
         const res = await fetcher(url, {
           headers,
-          signal: AbortSignal.timeout(timeoutMs),
+          signal: AbortSignal.timeout(Math.max(1, Math.min(timeoutMs, (options.deadlineMs ?? Infinity) - Date.now()))),
           redirect: "error",
         });
         const buf = await res.arrayBuffer();
         stat.bytes += buf.byteLength;
+        const length = res.headers?.get?.("Content-Length");
+        if (length != null && /^\d+$/.test(length) && Number.isSafeInteger(Number(length))) stat.content_length_bytes += Number(length);
+        else stat.content_length_unknown++;
         const text = new TextDecoder().decode(buf);
         if ([403, 451, 418, 429].includes(res.status)) {
           const rateLimited = res.status === 418 || res.status === 429;

@@ -46,3 +46,11 @@ test("unverifiable quote timestamp remains invalid",async()=>{
   const quote=await c.readQuote({exchange:"BINANCE",native:"BTCUSDT"});
   assert.equal(Number.isFinite(quote.ts),false);
 });
+
+
+test("expired wall budget prevents outbound requests",async()=>{
+  let calls=0;
+  const c=createHybridVenueClient({deadlineMs:Date.now()-1,fetcher:async()=>{calls++;return response(200);}});
+  await assert.rejects(c.discover("OKX"),/wall-time budget exhausted/);
+  assert.equal(calls,0);
+});

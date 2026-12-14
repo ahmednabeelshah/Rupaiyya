@@ -17,6 +17,8 @@ const args = new Map(
 const mode = args.get("--mode") || "parity";
 const maxPerExchange = Number(args.get("--max-per-exchange") || "0");
 const maxRequests = Number(args.get("--max-requests") || "0");
+const maxWallMs = Number(args.get("--max-wall-ms") || (mode === "shadow" ? "250000" : "90000"));
+if (!Number.isSafeInteger(maxWallMs) || maxWallMs < 1000 || maxWallMs > 280000) throw new Error("Invalid wall-time limit");
 if (!Number.isSafeInteger(maxRequests) || maxRequests < 1 || maxRequests > 10000) {
   throw new Error("Explicit --max-requests=1..10000 required for live probes");
 }
@@ -27,7 +29,7 @@ async function runParityProbe() {
   const cpuStart = process.cpuUsage();
   const nowMs = Date.now();
   const latestOpenMs = Math.floor(nowMs / STEP_MS) * STEP_MS - STEP_MS;
-  const client = createHybridVenueClient();
+  const client = createHybridVenueClient({deadlineMs: nowMs+maxWallMs});
   client.beginBatch(maxRequests);
 
   const discovery = {};
@@ -196,6 +198,13 @@ async function runParityProbe() {
             entry.quote = { error: String(e?.message || e) };
           }
         }
+        if (last) {
+          const dir = ex === "OKX" ? entry.okx_units?.["2"] : entry.directional;
+          const buy = dir?.buy_volume ?? dir?.buy;
+          const sell = dir?.sell_volume ?? dir?.sell;
+          entry.directional_reconciles = Number.isFinite(buy) && Number.isFinite(sell) && buy >= 0 && sell >= 0 &&
+            Math.abs(buy + sell - last.volume) <= last.volume * 1e-9;
+        }
         sampleResults.push(entry);
       }
       parity[ex] = sampleResults;
@@ -218,6 +227,7 @@ async function runParityProbe() {
           cpu_user_ms: Math.round(cpu.user / 1000),
           cpu_system_ms: Math.round(cpu.system / 1000),
           rss_mb: Number((mem.rss / 1048576).toFixed(2)),
+          peak_rss_mb: Number((process.resourceUsage().maxRSS / 1024).toFixed(2)),
           heap_used_mb: Number((mem.heapUsed / 1048576).toFixed(2)),
         },
       }),
@@ -228,7 +238,7 @@ async function runShadowScan() {
   const started = performance.now();
   const cpuStart = process.cpuUsage();
   const nowMs = Date.now();
-  const client = createHybridVenueClient();
+  const client = createHybridVenueClient({deadlineMs: nowMs+maxWallMs});
   client.beginBatch(maxRequests);
 
   const venueSummary = {};
@@ -323,6 +333,8 @@ async function runShadowScan() {
       JSON.stringify({
         mode: "shadow",
         publish_enabled: false,
+        pinned_bar_open_ms: Math.floor(nowMs / STEP_MS) * STEP_MS - STEP_MS,
+        finished_within_bucket: Date.now() < (Math.floor(nowMs / STEP_MS) + 1) * STEP_MS,
         timestamp_utc: new Date().toISOString(),
         venues: venueSummary,
         totals: {
@@ -338,6 +350,7 @@ async function runShadowScan() {
           cpu_user_ms: Math.round(cpu.user / 1000),
           cpu_system_ms: Math.round(cpu.system / 1000),
           rss_mb: Number((mem.rss / 1048576).toFixed(2)),
+          peak_rss_mb: Number((process.resourceUsage().maxRSS / 1024).toFixed(2)),
           heap_used_mb: Number((mem.heapUsed / 1048576).toFixed(2)),
         },
       }),
