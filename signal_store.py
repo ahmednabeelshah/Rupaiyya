@@ -187,12 +187,17 @@ class SignalStore:
     def has_pending(self):
         return bool(self.sb.read_by_field("signals", "fs_pending", "true", limit=1))
 
-    def heal(self):
+    def heal(self, reconcile_orphans=False):
         """Reconcile pending mirrors plus orphaned active legacy trades, even after expiry."""
         if self.fs_down:
             return 0
-        inventory = self.active_trade_inventory()
         pending = dict(self.sb.read_by_field("signals", "fs_pending", "true"))
+        # Only read user trade inventory when terminal work is actually pending,
+        # or during the explicit one-off reconciliation. Avoid scanning history
+        # on every diagnostic/publication tick.
+        if not pending and not reconcile_orphans:
+            return 0
+        inventory = self.active_trade_inventory() if reconcile_orphans else None
         if inventory is not None:
             for sid in inventory:
                 if sid not in pending:
