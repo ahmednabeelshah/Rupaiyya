@@ -10,6 +10,9 @@ export const HYBRID_BATCH_REQUESTS = 40;
 const CANDLE_BATCH = 36;
 const CONCURRENCY = 6;
 const MAX_GATE_DIRECTIONAL_PLUS_QUOTE = 21;
+// Non-Gate adapters use at most one directional and one quote request;
+// reserve four slots conservatively (two attempts each). Gate can traverse 20 pages.
+const directionalReserve = exchange => exchange === "GATE" ? MAX_GATE_DIRECTIONAL_PLUS_QUOTE : 4;
 
 export class HybridShadowCycle {
   constructor(client, now, params, paused, clock = Date.now) {
@@ -89,7 +92,7 @@ export class HybridShadowCycle {
       }
     } else if (this.phase === "directional") {
       while (this.directionalCursor < this.shortlist.length &&
-             this.client.requestsRemaining() >= MAX_GATE_DIRECTIONAL_PLUS_QUOTE &&
+             this.client.requestsRemaining() >= directionalReserve(this.shortlist[this.directionalCursor].market.exchange) &&
              this.clock() < this.deadline) {
         const preliminary = this.shortlist[this.directionalCursor++];
         const s = this.stats[preliminary.market.exchange];
