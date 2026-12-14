@@ -15,6 +15,16 @@ import sbdocs
 # Only the 5m scanner's own signals (SYMBOLUSDT_<5-minute bucket>) are managed here. Hourly-strategy signals
 # (setup-based ids, ACTIVE in Supabase) belong to scanner_1h.py and are never touched by this module.
 OWN_ID = re.compile(r"^[A-Z0-9]{2,20}USDT_[0-9]{6,}$")
+TRADE_COLLECTIONS = ("user_trades", "user_signals")
+ACTIVE_STATES = {"ACTIVE", "OPEN", "CONFIRMED"}
+
+
+def trade_signal_id(snapshot, data):
+    return data.get("signal_id") or snapshot.reference.id
+
+
+def trade_is_active(data):
+    return str(data.get("status", "")).upper() in ACTIVE_STATES
 
 
 def enc(x):
@@ -106,24 +116,29 @@ class SignalStore:
             return None
         def go():
             limit = 1000
-            try:
-                rows = list(self.fs.collection_group("user_trades").where("status", "==", "ACTIVE").limit(limit + 1).stream())
-            except Exception as exc:
-                if not self._index_error(exc):
-                    raise
-                # Unfiltered document-name order avoids custom field indexes.
-                # Never use a truncated inventory as proof of closure.
-                print("FIRESTORE_TRADE_INDEX_FALLBACK", flush=True)
-                rows = list(self.fs.collection_group("user_trades").limit(limit + 1).stream())
-            if len(rows) > limit:
-                raise RuntimeError("TRADE_INVENTORY_LIMIT")
             result = {}
-            for row in rows:
-                d = row.to_dict() or {}
-                sid = d.get("signal_id")
-                if d.get("status") == "ACTIVE" and isinstance(sid, str) and OWN_ID.fullmatch(sid):
-                    result.setdefault(sid, []).append(row)
+            for collection in TRADE_COLLECTIONS:
+                try:
+                    rows = list(self.fs.collection_group(collection).where("status", "in", sorted(ACTIVE_STATES | {x.lower() for x in ACTIVE_STATES})).limit(limit + 1).stream())
+                except Exception as exc:
+                    if not self._index_error(exc):
+                        raise
+                    self.trade_index_unavailable = True
+                    print("FIRESTORE_TRADE_INDEX_FALLBACK", collection, flush=True)
+                    rows = list(self.fs.collection_group(collection).limit(limit + 1).stream())
+                if len(rows) > limit:
+                    raise RuntimeError("TRADE_INVENTORY_LIMIT")
+                for row in rows:
+                    d = row.to_dict() or {}
+                    sid = trade_signal_id(row, d)
+                    parts = row.reference.path.split("/")
+                    if len(parts) != 4 or parts[0] != "users" or parts[2] != collection:
+                        continue
+                    if trade_is_active(d) and isinstance(sid, str) and OWN_ID.fullmatch(sid):
+                        result.setdefault(sid, []).append(row)
             self._active_trades = result
+            print("ACTIVE_LEGACY_TRADE_INVENTORY", "signals", len(result),
+                  "records", sum(len(rows) for rows in result.values()), flush=True)
         # Keep query/index failures isolated from unrelated signal mirrors.
         if not self.sb.firestore_best_effort("active trade inventory", go):
             self._trade_inventory_failed = True
@@ -135,28 +150,12 @@ class SignalStore:
         """Atomic compare-and-close; retry cannot double-decrement account counters."""
         if self.fs is None or self.fs_down:
             return False
-        inventory = self._active_trades
-        if not self.trade_index_unavailable and inventory is None:
-            try:
-                rows = list(self.fs.collection_group("user_trades").where("signal_id", "==", signal_id)
-                            .where("status", "==", "ACTIVE").limit(1001).stream())
-                if len(rows) > 1000:
-                    raise RuntimeError("TRADE_INVENTORY_LIMIT")
-            except Exception as exc:
-                if not self._index_error(exc):
-                    print("FIRESTORE_TRADE_QUERY_FAILED", type(exc).__name__, flush=True)
-                    return False
-                self.trade_index_unavailable = True
-                print("FIRESTORE_TRADE_INDEX_REQUIRED", signal_id, flush=True)
-                inventory = self.active_trade_inventory()
-                if inventory is None:
-                    return False
-                rows = inventory.get(signal_id, [])
-        else:
-            inventory = self.active_trade_inventory()
-            if inventory is None:
-                return False
-            rows = inventory.get(signal_id, [])
+        # The Android app uses both legacy collections and document-ID fallback.
+        # A signal_id equality query alone misses older records without that field.
+        inventory = self.active_trade_inventory()
+        if inventory is None:
+            return False
+        rows = inventory.get(signal_id, [])
         if rows and (outcome not in ("SL_HIT", "TP1_HIT", "TP2_HIT", "EXPIRED") or
                      not isinstance(closed_at, datetime.datetime) or
                      not isinstance(exit_px, (int, float)) or not math.isfinite(exit_px) or exit_px <= 0 or
@@ -168,7 +167,7 @@ class SignalStore:
         def close_one(tx, ref):
             snap = ref.get(transaction=tx)
             d = snap.to_dict() or {}
-            if not snap.exists or d.get("status") != "ACTIVE" or d.get("signal_id") != signal_id:
+            if not snap.exists or not trade_is_active(d) or trade_signal_id(snap, d) != signal_id:
                 return
             user = ref.parent.parent
             if user is None:
@@ -177,16 +176,19 @@ class SignalStore:
             if not parent.exists:
                 raise RuntimeError("Missing trade owner")
             account = parent.to_dict() or {}
-            count = account.get("active_trade_count", 0)
-            if not isinstance(count, int) or isinstance(count, bool):
-                raise RuntimeError("Invalid active trade count")
-            # Read both documents before writes. Only ACTIVE -> CLOSED changes count.
+            ids = account.get("active_signal_ids")
+            if not isinstance(ids, list) or any(not isinstance(x, str) for x in ids):
+                raise RuntimeError("Invalid active signal IDs")
+            next_ids = list(dict.fromkeys(x for x in ids if x != signal_id))
+            # The app derives slot count from these IDs. A duplicate legacy
+            # record or retry must not remove an unrelated occupied slot.
             tx.update(ref, {"status": "CLOSED", "close_reason": outcome,
                             "exit_price": exit_px, "realized_r": realized_r,
                             "closed_at": closed_at})
-            tx.update(user, {"active_signal_ids": fs_mod.ArrayRemove([signal_id]),
-                             "active_trade_count": max(0, count - 1),
-                             "updated_at": closed_at})
+            tx.update(user, {"active_signal_ids": next_ids,
+                             "active_trade_count": len(next_ids),
+                             "updated_at": fs_mod.SERVER_TIMESTAMP})
+
 
         def go():
             for row in rows:
@@ -194,7 +196,7 @@ class SignalStore:
             # Verify the exact affected documents before clearing authoritative pending.
             for row in rows:
                 snap = row.reference.get()
-                if snap.exists and (snap.to_dict() or {}).get("status") == "ACTIVE":
+                if snap.exists and trade_is_active(snap.to_dict() or {}):
                     raise RuntimeError("Trade still active after transaction")
         if rows and not self.sb.firestore_best_effort("user trade closure " + signal_id, go):
             return False
