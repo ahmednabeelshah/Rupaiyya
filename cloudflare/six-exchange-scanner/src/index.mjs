@@ -309,7 +309,7 @@ export class ScannerDO {
         if(this.sockets.get(exchange)===ws&&this.enabled&&!this.stopped)
           this.onMessage(exchange,event.data);
       });
-      ws.addEventListener("error",()=>{this.feed[exchange].last_error="socket_error";});
+      ws.addEventListener("error",()=>{if(this.sockets.get(exchange)===ws)this.feed[exchange].last_error="socket_error";});
       ws.addEventListener("close",event=>{
         if(this.sockets.get(exchange)!==ws) return;
         this.sockets.delete(exchange);
@@ -395,7 +395,8 @@ export class ScannerDO {
     else if(raw?.event==="error"||raw?.channel==="rs.error")
       throw new Error(exchange+" rejected subscription");
     for(const id of ids) if(feed.expected?.has(id)) feed.acked.add(id);
-    if(feed.expected?.size===feed.acked?.size) feed.subscribed_ack=true;
+    if(raw?.id!==undefined&&ids.length) feed.pendingById?.delete(String(raw.id));
+    // Readiness is set only by subscribe() after every sent batch is acknowledged.
   }
   async failSocket(exchange,ws,error){
     if(this.sockets.get(exchange)!==ws) return;
@@ -443,7 +444,6 @@ export class ScannerDO {
       this.feed[exchange]={...(this.feed[exchange]||{}),last_message_ms:timeNow()};
       if(timeNow()-(this.feed[exchange].opened_ms||timeNow())>60_000) this.reconnects[exchange]=0;
       if(exchange==="KUCOIN"&&raw?.type==="welcome") {
-        this.feed[exchange].subscribed_ack=true;
         this.feed[exchange].last_message_ms=timeNow(); return;
       }
       if(exchange==="KUCOIN"&&raw?.type==="ping") {

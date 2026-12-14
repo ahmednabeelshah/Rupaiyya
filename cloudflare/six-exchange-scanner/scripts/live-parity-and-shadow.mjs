@@ -16,6 +16,11 @@ const args = new Map(
 );
 const mode = args.get("--mode") || "parity";
 const maxPerExchange = Number(args.get("--max-per-exchange") || "0");
+const maxRequests = Number(args.get("--max-requests") || "0");
+if (!Number.isSafeInteger(maxRequests) || maxRequests < 1 || maxRequests > 10000) {
+  throw new Error("Explicit --max-requests=1..10000 required for live probes");
+}
+if (!Number.isSafeInteger(maxPerExchange) || maxPerExchange < 0) throw new Error("Invalid --max-per-exchange");
 
 async function runParityProbe() {
   const started = performance.now();
@@ -23,6 +28,7 @@ async function runParityProbe() {
   const nowMs = Date.now();
   const latestOpenMs = Math.floor(nowMs / STEP_MS) * STEP_MS - STEP_MS;
   const client = createHybridVenueClient();
+  client.beginBatch(maxRequests);
 
   const discovery = {};
   const marketsByExchange = {};
@@ -90,7 +96,7 @@ async function runParityProbe() {
                   })}`,
                   { stage: 2 },
                 );
-                const row = body?.data?.find((r) => Number(r[0]) === last.open_ms) || body?.data?.[0];
+                const row = body?.data?.find((r) => Number(r[0]) === last.open_ms);
                 if (row) {
                   const s = Number(row[1]);
                   const b = Number(row[2]);
@@ -223,6 +229,7 @@ async function runShadowScan() {
   const cpuStart = process.cpuUsage();
   const nowMs = Date.now();
   const client = createHybridVenueClient();
+  client.beginBatch(maxRequests);
 
   const venueSummary = {};
   const allConfirmed = [];
@@ -279,6 +286,7 @@ async function runShadowScan() {
           if (
             !quote ||
             !Number.isFinite(quote.price) ||
+            !Number.isFinite(quote.ts) ||
             Math.abs(quote.price / cand.close - 1) > 0.0015 ||
             Math.abs(Date.now() - quote.ts) > 30_000
           ) {

@@ -1,14 +1,9 @@
 import { EXCHANGES, STEP_MS, discoverMarkets } from "./core.mjs";
 
 export const BINANCE_DIRECT_BASE = "https://fapi.binance.com";
-export const BINANCE_PROXY_BASE = "https://tzdttlynhakorlvremwt.supabase.co/functions/v1/fapi-proxy";
 export const DEFAULT_HEADERS = Object.freeze({
   Accept: "application/json",
   "User-Agent": "RupaiyyaScanner/1.0 (+https://github.com/ahmednabeelshah/Rupaiyya)",
-});
-export const BINANCE_PROXY_HEADERS = Object.freeze({
-  ...DEFAULT_HEADERS,
-  "x-region": "ap-northeast-1",
 });
 
 export const VENUE_LIMITS = Object.freeze({
@@ -65,9 +60,12 @@ export async function mapPool(items, concurrency, worker) {
 }
 
 function parseRetryMs(response, fallbackMs = 10_000) {
-  const raw = Number(response?.headers?.get?.("Retry-After"));
-  if (Number.isFinite(raw) && raw > 0) return Math.min(raw * 1000, 60_000);
-  return fallbackMs;
+  const header = response?.headers?.get?.("Retry-After");
+  if (header == null || header === "") return fallbackMs;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+  const date = Date.parse(header);
+  return Number.isFinite(date) ? Math.max(0, date - Date.now()) : fallbackMs;
 }
 
 function validBar(bar) {
@@ -120,10 +118,15 @@ function normalizeBitgetV3Contracts(raw) {
 export function createHybridVenueClient(options = {}) {
   const fetcher = options.fetcher || fetch;
   const limits = options.limits || VENUE_LIMITS;
-  const binanceProxyBase = options.binanceProxyBase || BINANCE_PROXY_BASE;
   const candleCache = options.candleCache || new Map();
 
-  let binanceUseProxy = Boolean(options.forceBinanceProxy);
+  // Access and rate-limit refusals are terminal for this bounded client session.
+  const blockedVenues = new Map();
+  let remainingRequests = Infinity;
+  const beginBatch = (limit) => {
+    if (!Number.isSafeInteger(limit) || limit < 0) throw new RangeError("Invalid request budget");
+    remainingRequests = limit;
+  };
   const stage1Limiters = Object.fromEntries(
     EXCHANGES.map((ex) => [ex, new TokenBucketLimiter(limits[ex].rps)]),
   );
@@ -154,13 +157,18 @@ export function createHybridVenueClient(options = {}) {
     const limiter = stage === 2 ? stage2Limiters[exchange] : stage1Limiters[exchange];
     const stat = metrics[exchange];
     let lastErr = null;
+    maxAttempts = Math.min(maxAttempts, options.maxAttempts ?? 2);
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (blockedVenues.has(exchange)) throw blockedVenues.get(exchange);
+      if (remainingRequests <= 0) throw new Error("Hybrid request budget exhausted");
       await limiter.wait();
+      if (blockedVenues.has(exchange)) throw blockedVenues.get(exchange);
+      if (remainingRequests <= 0) throw new Error("Hybrid request budget exhausted");
+      remainingRequests--;
       const started = performance.now();
       if (stage === 2) stat.stage2_requests++;
       else if (stage === 3) stat.quote_requests++;
       else stat.stage1_requests++;
-      if (url.startsWith(binanceProxyBase)) stat.proxy_requests++;
       try {
         const res = await fetcher(url, {
           headers,
@@ -170,20 +178,16 @@ export function createHybridVenueClient(options = {}) {
         const buf = await res.arrayBuffer();
         stat.bytes += buf.byteLength;
         const text = new TextDecoder().decode(buf);
-        if (res.status === 418 || res.status === 429) {
-          stat.rate_limits++;
-          const waitMs = parseRetryMs(res, 2500 * (attempt + 1));
-          limiter.backoff(waitMs);
-          lastErr = Object.assign(new Error(`${exchange} HTTP ${res.status}`), {
+        if ([403, 451, 418, 429].includes(res.status)) {
+          const rateLimited = res.status === 418 || res.status === 429;
+          if (rateLimited) stat.rate_limits++;
+          const error = Object.assign(new Error(`${exchange} HTTP ${res.status}`), {
             status: res.status,
-            retryMs: waitMs,
-            body: text.slice(0, 200),
+            retryMs: rateLimited ? parseRetryMs(res, 15 * 60_000) : 60 * 60_000,
           });
-          if (attempt + 1 < maxAttempts) {
-            await new Promise((r) => setTimeout(r, Math.min(waitMs, 5000)));
-            continue;
-          }
-          throw lastErr;
+          blockedVenues.set(exchange, error);
+          stat.errors++;
+          throw error;
         }
         if (!res.ok) {
           throw Object.assign(new Error(`${exchange} HTTP ${res.status}`), {
@@ -194,7 +198,9 @@ export function createHybridVenueClient(options = {}) {
         return JSON.parse(text);
       } catch (err) {
         lastErr = err;
-        if (err?.status === 403 || err?.status === 451 || err?.status === 400 || err?.status === 404) {
+        if (blockedVenues.has(exchange)) throw blockedVenues.get(exchange);
+        if (err?.status === 400 || err?.status === 404) {
+          stat.errors++;
           throw err;
         }
         if (attempt + 1 >= maxAttempts) {
@@ -210,25 +216,7 @@ export function createHybridVenueClient(options = {}) {
   }
 
   async function binanceGet(pathWithQuery, opts = {}) {
-    if (!binanceUseProxy) {
-      try {
-        return await requestJson("BINANCE", BINANCE_DIRECT_BASE + pathWithQuery, {
-          ...opts,
-          headers: DEFAULT_HEADERS,
-          maxAttempts: 1,
-        });
-      } catch (err) {
-        if (err?.status === 403 || err?.status === 451 || err?.name === "TimeoutError") {
-          binanceUseProxy = true;
-        } else {
-          throw err;
-        }
-      }
-    }
-    return requestJson("BINANCE", binanceProxyBase + pathWithQuery, {
-      ...opts,
-      headers: BINANCE_PROXY_HEADERS,
-    });
+    return requestJson("BINANCE", BINANCE_DIRECT_BASE + pathWithQuery, opts);
   }
 
   async function discover(exchange, nowMs = Date.now()) {
@@ -237,25 +225,14 @@ export function createHybridVenueClient(options = {}) {
       let raw;
       if (exchange === "BINANCE") {
         raw = await binanceGet("/fapi/v1/exchangeInfo", { stage: 1, timeoutMs: 12_000 });
-        stat.discovery_source = binanceUseProxy ? "supabase_fapi_proxy" : "direct";
+        stat.discovery_source = "direct";
       } else if (exchange === "BITGET") {
-        try {
-          raw = await requestJson(
-            "BITGET",
-            "https://api.bitget.com/api/v2/mix/market/contracts?productType=USDT-FUTURES",
-            { stage: 1, timeoutMs: 12_000 },
-          );
-          stat.discovery_source = "v2_mix_contracts";
-        } catch (err) {
-          if (err?.status !== 403) throw err;
-          const v3 = await requestJson(
-            "BITGET",
-            "https://api.bitget.com/api/v3/market/instruments?category=USDT-FUTURES",
-            { stage: 1, timeoutMs: 12_000 },
-          );
-          raw = normalizeBitgetV3Contracts(v3);
-          stat.discovery_source = "v3_instruments";
-        }
+        raw = await requestJson(
+          "BITGET",
+          "https://api.bitget.com/api/v2/mix/market/contracts?productType=USDT-FUTURES",
+          { stage: 1, timeoutMs: 12_000 },
+        );
+        stat.discovery_source = "v2_mix_contracts";
       } else if (exchange === "GATE") {
         raw = await requestJson("GATE", "https://api.gateio.ws/api/v4/futures/usdt/contracts", {
           stage: 1,
@@ -683,7 +660,7 @@ export function createHybridVenueClient(options = {}) {
       const q = await binanceGet(`/fapi/v1/ticker/price?${new URLSearchParams({ symbol: market.native })}`, {
         stage: 3,
       });
-      return { price: Number(q?.price), ts: Number(q?.time || Date.now()) };
+      return { price: Number(q?.price), ts: Number(q?.time) };
     }
     if (market.exchange === "OKX") {
       const b = await requestJson(
@@ -692,7 +669,7 @@ export function createHybridVenueClient(options = {}) {
         { stage: 3 },
       );
       const r = b?.data?.[0];
-      return { price: Number(r?.last), ts: Number(r?.ts || Date.now()) };
+      return { price: Number(r?.last), ts: Number(r?.ts) };
     }
     if (market.exchange === "BITGET") {
       const b = await requestJson(
@@ -704,7 +681,7 @@ export function createHybridVenueClient(options = {}) {
         { stage: 3 },
       );
       const r = b?.data?.[0];
-      return { price: Number(r?.lastPr), ts: Number(r?.ts || Date.now()) };
+      return { price: Number(r?.lastPr), ts: Number(r?.ts) };
     }
     if (market.exchange === "GATE") {
       const rows = await requestJson(
@@ -713,7 +690,7 @@ export function createHybridVenueClient(options = {}) {
         { stage: 3 },
       );
       const r = Array.isArray(rows) ? rows[0] : null;
-      return { price: Number(r?.last), ts: Date.now() };
+      return { price: Number(r?.last), ts: NaN };
     }
     if (market.exchange === "KUCOIN") {
       const b = await requestJson(
@@ -723,7 +700,7 @@ export function createHybridVenueClient(options = {}) {
       );
       const r = b?.data;
       const rawTs = Number(r?.ts);
-      const ts = rawTs > 1e15 ? Math.floor(rawTs / 1e6) : rawTs || Date.now();
+      const ts = rawTs > 1e15 ? Math.floor(rawTs / 1e6) : rawTs;
       return { price: Number(r?.price), ts };
     }
     if (market.exchange === "MEXC") {
@@ -733,7 +710,7 @@ export function createHybridVenueClient(options = {}) {
         { stage: 3 },
       );
       const r = b?.data;
-      return { price: Number(r?.lastPrice), ts: Number(r?.timestamp || Date.now()) };
+      return { price: Number(r?.lastPrice), ts: Number(r?.timestamp) };
     }
     return null;
   }
@@ -746,6 +723,9 @@ export function createHybridVenueClient(options = {}) {
     readDirectional,
     readQuote,
     requestJson,
-    isBinanceUsingProxy: () => binanceUseProxy,
+    beginBatch,
+    requestsRemaining: () => remainingRequests,
+    isVenueBlocked: (exchange) => blockedVenues.has(exchange),
+    isBinanceUsingProxy: () => false,
   };
 }
