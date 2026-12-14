@@ -1,0 +1,196 @@
+{
+  "source_commit": "4cc17d3ab508901c3bbf35f556998abe6a850c97",
+  "run_id": 49200380438,
+  "job_id": 151356324909,
+  "environment": "GitHub-hosted runner",
+  "publication": false,
+  "offline_tests": {
+    "passed": 57,
+    "failed": 0
+  },
+  "report": {
+    "target_open_ms": 1797216000000,
+    "active_wall_ms": 16410,
+    "wait_ms": 59510,
+    "cpu_ms": 196.734,
+    "peak_rss_mib": 74.58984375,
+    "results": [
+      {
+        "exchange": "OKX",
+        "stream": {
+          "connected": true,
+          "frames": 32,
+          "bytes": 5202,
+          "sent": 1,
+          "elapsed_ms": 13344,
+          "reason": "complete"
+        },
+        "comparisons": [
+          {
+            "native": "ETH-USDT-SWAP",
+            "stream": {
+              "open_ms": 1797216000000,
+              "open": 1483.24,
+              "high": 1486.55,
+              "low": 1481.66,
+              "close": 1483.75,
+              "volume": 216343.29
+            },
+            "rest": null,
+            "match": false,
+            "directional": null,
+            "reconciles": false,
+            "quote": {
+              "price": 1483.69,
+              "ts": 1797216301315
+            }
+          },
+          {
+            "native": "AAVE-USDT-SWAP",
+            "stream": {
+              "open_ms": 1797216000000,
+              "open": 91.09,
+              "high": 91.25,
+              "low": 90.95,
+              "close": 90.95,
+              "volume": 7970.8
+            },
+            "rest": {
+              "open_ms": 1797216000000,
+              "open": 91.09,
+              "high": 91.25,
+              "low": 90.95,
+              "close": 90.95,
+              "volume": 7970.8,
+              "base_volume": 797.08,
+              "quote_volume": 72616.6846
+            },
+            "match": true,
+            "directional": {
+              "open_ms": 1797216000000,
+              "buy_volume": 2233.2,
+              "sell_volume": 3756,
+              "source": "okx_taker_volume_unit_1"
+            },
+            "reconciles": false,
+            "quote": {
+              "price": 90.94,
+              "ts": 1797216301263
+            }
+          }
+        ],
+        "http": {
+          "stage1_requests": 2,
+          "stage2_requests": 1,
+          "quote_requests": 2,
+          "proxy_requests": 0,
+          "bytes": 11120,
+          "content_length_bytes": 0,
+          "content_length_unknown": 5,
+          "rate_limits": 0,
+          "errors": 0,
+          "cache_hits": 0,
+          "stream_connections": 0,
+          "stream_frames": 0,
+          "stream_bytes": 0,
+          "stream_hits": 0,
+          "stream_seeded": 0,
+          "incremental_reads": 0,
+          "cold_reads": 2,
+          "elapsed_ms": 975.9195500000205,
+          "discovery_status": null,
+          "discovery_source": null
+        }
+      },
+      {
+        "exchange": "GATE",
+        "stream": {
+          "connected": true,
+          "frames": 11,
+          "bytes": 2701,
+          "sent": 2,
+          "elapsed_ms": 13324,
+          "reason": "complete"
+        },
+        "comparisons": [
+          {
+            "native": "ETH_USDT",
+            "stream": {
+              "open_ms": 1797216000000,
+              "open": 1483.27,
+              "high": 1486.38,
+              "low": 1481.55,
+              "close": 1483.74,
+              "volume": 1106662
+            },
+            "rest": {
+              "open_ms": 1797216000000,
+              "open": 1483.27,
+              "high": 1486.38,
+              "low": 1481.55,
+              "close": 1483.74,
+              "volume": 1106662,
+              "quote_volume": 16421395.0362
+            },
+            "match": true,
+            "directional": null,
+            "reconciles": false,
+            "quote": {
+              "price": 1484.26,
+              "ts": 1797216303.614
+            }
+          },
+          {
+            "native": "AAVE_USDT",
+            "stream": {
+              "open_ms": 1797216000000,
+              "open": 91.12,
+              "high": 91.24,
+              "low": 90.95,
+              "close": 90.95,
+              "volume": 413266
+            },
+            "rest": {
+              "open_ms": 1797216000000,
+              "open": 91.12,
+              "high": 91.24,
+              "low": 90.95,
+              "close": 90.95,
+              "volume": 413266,
+              "quote_volume": 376706.7834
+            },
+            "match": true,
+            "directional": null,
+            "reconciles": false,
+            "quote": {
+              "price": 90.93,
+              "ts": 1797216302.564
+            }
+          }
+        ],
+        "http": {
+          "stage1_requests": 2,
+          "stage2_requests": 4,
+          "quote_requests": 2,
+          "proxy_requests": 0,
+          "bytes": 384554,
+          "content_length_bytes": 384554,
+          "content_length_unknown": 0,
+          "rate_limits": 0,
+          "errors": 0,
+          "cache_hits": 0,
+          "stream_connections": 0,
+          "stream_frames": 0,
+          "stream_bytes": 0,
+          "stream_hits": 0,
+          "stream_seeded": 0,
+          "incremental_reads": 0,
+          "cold_reads": 2,
+          "elapsed_ms": 3049.4384750000318,
+          "discovery_status": null,
+          "discovery_source": null
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,25 @@
+name = "rupaiyya-six-exchange-scanner-canary"
+main = "src/index.mjs"
+compatibility_date = "2026-12-13"
+workers_dev = true
+usage_model = "standard"
+
+[vars]
+SCANNER_ENABLED = "false"
+PUBLISH_ENABLED = "false"
+HYBRID_SHADOW_ENABLED = "false"
+
+[triggers]
+crons = ["0 * * * *"]
+
+[[durable_objects.bindings]]
+name = "SCANNER"
+class_name = "ScannerDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ScannerDO"]
+
+[observability]
+enabled = true
+head_sampling_rate = 1

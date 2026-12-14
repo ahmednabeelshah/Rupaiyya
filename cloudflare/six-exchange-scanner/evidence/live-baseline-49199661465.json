@@ -1,0 +1,661 @@
+{
+  "source_commit": "199520c873f97c310f6aef9f314430e848832866",
+  "run_id": 49199661465,
+  "job_id": 151353976538,
+  "environment": "GitHub-hosted standard runner",
+  "publication": false,
+  "parity": {
+    "mode": "parity",
+    "timestamp_utc": "2026-12-14T02:37:26.832Z",
+    "latest_closed_bar_ms": 1797215400000,
+    "discovery": {
+      "BINANCE": {
+        "ok": false,
+        "error": "BINANCE HTTP 451"
+      },
+      "BITGET": {
+        "ok": true,
+        "eligible": 910,
+        "source": "v2_mix_contracts"
+      },
+      "KUCOIN": {
+        "ok": true,
+        "eligible": 709,
+        "source": "v1_contracts_active"
+      },
+      "OKX": {
+        "ok": true,
+        "eligible": 542,
+        "source": "v5_instruments"
+      },
+      "MEXC": {
+        "ok": true,
+        "eligible": 1103,
+        "source": "v1_contract_detail"
+      },
+      "GATE": {
+        "ok": true,
+        "eligible": 1019,
+        "source": "v4_contracts"
+      }
+    },
+    "parity": {
+      "BINANCE": {
+        "skipped": true
+      },
+      "KUCOIN": [
+        {
+          "native": "ETHUSDTM",
+          "bars": 24,
+          "candle_err": null,
+          "open_ms": 1797215400000,
+          "candle_vol": 9387,
+          "candle_base_vol": null,
+          "candle_quote_vol": null,
+          "directional": null,
+          "quote": {
+            "price": 1483.16,
+            "ts": 1797215839023
+          },
+          "directional_reconciles": false
+        },
+        {
+          "native": "AAVEUSDTM",
+          "bars": 24,
+          "candle_err": null,
+          "open_ms": 1797215400000,
+          "candle_vol": 4339,
+          "candle_base_vol": null,
+          "candle_quote_vol": null,
+          "directional": {
+            "open_ms": 1797215400000,
+            "buy_volume": 2854,
+            "sell_volume": 1485,
+            "trade_count": 28,
+            "source": "kucoin_trade_history_exact",
+            "sum": 4339,
+            "rel_diff": 0
+          },
+          "quote": {
+            "price": 90.83,
+            "ts": 1797215834379
+          },
+          "directional_reconciles": true
+        }
+      ],
+      "GATE": [
+        {
+          "native": "ETH_USDT",
+          "bars": 24,
+          "candle_err": null,
+          "open_ms": 1797215400000,
+          "candle_vol": 729445,
+          "candle_base_vol": null,
+          "candle_quote_vol": 10777852.54036,
+          "directional": {
+            "open_ms": 1797215400000,
+            "buy_volume": 0,
+            "sell_volume": 0,
+            "trade_count": 0,
+            "source": "gate_trades_exact",
+            "sum": 0,
+            "rel_diff": 1
+          },
+          "gate_contract_stats": {
+            "long_taker_size": 498145,
+            "short_taker_size": 366715,
+            "sum": 864860
+          },
+          "quote": {
+            "price": 1483.11,
+            "ts": null
+          },
+          "directional_reconciles": false
+        },
+        {
+          "native": "AAVE_USDT",
+          "bars": 24,
+          "candle_err": null,
+          "open_ms": 1797215400000,
+          "candle_vol": 75906,
+          "candle_base_vol": null,
+          "candle_quote_vol": 68766.8193,
+          "directional": {
+            "open_ms": 1797215400000,
+            "buy_volume": 0,
+            "sell_volume": 0,
+            "trade_count": 0,
+            "source": "gate_trades_exact",
+            "sum": 0,
+            "rel_diff": 1
+          },
+          "gate_contract_stats": {
+            "long_taker_size": 4283,
+            "short_taker_size": 7110,
+            "sum": 11393
+          },
+          "quote": {
+            "price": 90.92,
+            "ts": null
+          },
+          "directional_reconciles": false
+        }
+      ],
+      "MEXC": [
+        {
+          "native": "ETH_USDT",
+          "bars": 24,
+          "candle_err": null,
+          "open_ms": 1797215400000,
+          "candle_vol": 108699,
+          "candle_base_vol": null,
+          "candle_quote_vol": 1607520.8829,
+          "directional": null,
+          "quote": {
+            "price": 1483.25,
+            "ts": 1797215839256
+          },
+          "directional_reconciles": false
+        },
+        {
+          "native": "AAVE_USDT",
+          "bars": 24,
+          "candle_err": null,
+          "open_ms": 1797215400000,
+          "candle_vol": 36757,
+          "candle_base_vol": null,
+          "candle_quote_vol": 33245.3841,
+          "directional": {
+            "open_ms": 1797215400000,
+            "buy_volume": 302,
+            "sell_volume": 36455,
+            "trade_count": 35,
+            "source": "mexc_deals_exact",
+            "sum": 36757,
+            "rel_diff": 0
+          },
+          "quote": {
+            "price": 90.91,
+            "ts": 1797215843231
+          },
+          "directional_reconciles": true
+        }
+      ],
+      "OKX": [
+        {
+          "native": "ETH-USDT-SWAP",
+          "bars": 24,
+          "candle_err": null,
+          "open_ms": 1797215400000,
+          "candle_vol": 80424.79,
+          "candle_base_vol": 8042.479,
+          "candle_quote_vol": 11888053.50064,
+          "okx_units": {
+            "0": {
+              "ts": 1797215400000,
+              "buy": 3624.625,
+              "sell": 4417.853999999999,
+              "sum": 8042.478999999999
+            },
+            "1": {
+              "ts": 1797215400000,
+              "buy": 36246.25,
+              "sell": 44178.54,
+              "sum": 80424.79000000001
+            },
+            "2": {
+              "ts": 1797215400000,
+              "buy": 5357438.4383000005,
+              "sell": 6530615.062340001,
+              "sum": 11888053.500640001
+            }
+          },
+          "quote": {
+            "price": 1483.19,
+            "ts": 1797215842938
+          },
+          "directional_reconciles": false
+        },
+        {
+          "native": "AAVE-USDT-SWAP",
+          "bars": 24,
+          "candle_err": null,
+          "open_ms": 1797215400000,
+          "candle_vol": 5305.5,
+          "candle_base_vol": 530.55,
+          "candle_quote_vol": 48040.1112,
+          "okx_units": {
+            "0": {
+              "ts": 1797215400000,
+              "buy": 344.84,
+              "sell": 135.6,
+              "sum": 480.43999999999994
+            },
+            "1": {
+              "ts": 1797215400000,
+              "buy": 3448.4,
+              "sell": 1857.1,
+              "sum": 5305.5
+            },
+            "2": {
+              "ts": 1797215400000,
+              "buy": 31225.726300000002,
+              "sell": 16814.3849,
+              "sum": 48040.1112
+            }
+          },
+          "quote": {
+            "price": 90.95,
+            "ts": 1797215843964
+          },
+          "directional_reconciles": false
+        }
+      ],
+      "BITGET": [
+        {
+          "native": "ETHUSDT",
+          "bars": 24,
+          "candle_err": null,
+          "open_ms": 1797215400000,
+          "candle_vol": 2209.54,
+          "candle_base_vol": null,
+          "candle_quote_vol": 3267994.8669,
+          "directional": {
+            "open_ms": 1797215400000,
+            "buy_volume": 1773.02,
+            "sell_volume": 436.52,
+            "source": "bitget_active_buy_sell",
+            "sum": 2209.54
+          },
+          "bitget_fills": {
+            "count": 1000,
+            "minTs": 1797215535502,
+            "buy": 0,
+            "sell": 0,
+            "sum": 0
+          },
+          "quote": {
+            "price": 1483.45,
+            "ts": 1797215845003
+          },
+          "directional_reconciles": true
+        },
+        {
+          "native": "AAVEUSDT",
+          "bars": 24,
+          "candle_err": null,
+          "open_ms": 1797215400000,
+          "candle_vol": 9.9,
+          "candle_base_vol": null,
+          "candle_quote_vol": 896.6,
+          "directional": {
+            "open_ms": 1797215400000,
+            "buy_volume": 9.2,
+            "sell_volume": 0.7,
+            "source": "bitget_active_buy_sell",
+            "sum": 9.899999999999999
+          },
+          "bitget_fills": {
+            "count": 18,
+            "minTs": 1797215401408,
+            "buy": 0,
+            "sell": 0,
+            "sum": 0
+          },
+          "quote": {
+            "price": 90.92,
+            "ts": 1797215846746
+          },
+          "directional_reconciles": true
+        }
+      ]
+    },
+    "metrics": {
+      "BINANCE": {
+        "stage1_requests": 1,
+        "stage2_requests": 0,
+        "quote_requests": 0,
+        "proxy_requests": 0,
+        "bytes": 224,
+        "content_length_bytes": 224,
+        "content_length_unknown": 0,
+        "rate_limits": 0,
+        "errors": 1,
+        "cache_hits": 0,
+        "elapsed_ms": 184.946066,
+        "discovery_status": "BINANCE HTTP 451",
+        "discovery_source": null
+      },
+      "BITGET": {
+        "stage1_requests": 3,
+        "stage2_requests": 4,
+        "quote_requests": 2,
+        "proxy_requests": 0,
+        "bytes": 847823,
+        "content_length_bytes": 0,
+        "content_length_unknown": 9,
+        "rate_limits": 0,
+        "errors": 0,
+        "cache_hits": 0,
+        "elapsed_ms": 2318.2834089999997,
+        "discovery_status": "OK",
+        "discovery_source": "v2_mix_contracts"
+      },
+      "GATE": {
+        "stage1_requests": 3,
+        "stage2_requests": 4,
+        "quote_requests": 2,
+        "proxy_requests": 0,
+        "bytes": 1486364,
+        "content_length_bytes": 1486364,
+        "content_length_unknown": 0,
+        "rate_limits": 0,
+        "errors": 0,
+        "cache_hits": 0,
+        "elapsed_ms": 3052.7150059999994,
+        "discovery_status": "OK",
+        "discovery_source": "v4_contracts"
+      },
+      "KUCOIN": {
+        "stage1_requests": 3,
+        "stage2_requests": 2,
+        "quote_requests": 2,
+        "proxy_requests": 0,
+        "bytes": 1575687,
+        "content_length_bytes": 0,
+        "content_length_unknown": 7,
+        "rate_limits": 0,
+        "errors": 0,
+        "cache_hits": 0,
+        "elapsed_ms": 1493.749139,
+        "discovery_status": "OK",
+        "discovery_source": "v1_contracts_active"
+      },
+      "MEXC": {
+        "stage1_requests": 3,
+        "stage2_requests": 2,
+        "quote_requests": 2,
+        "proxy_requests": 0,
+        "bytes": 4030186,
+        "content_length_bytes": 5335,
+        "content_length_unknown": 1,
+        "rate_limits": 0,
+        "errors": 0,
+        "cache_hits": 0,
+        "elapsed_ms": 2713.9878940000003,
+        "discovery_status": "OK",
+        "discovery_source": "v1_contract_detail"
+      },
+      "OKX": {
+        "stage1_requests": 3,
+        "stage2_requests": 6,
+        "quote_requests": 2,
+        "proxy_requests": 0,
+        "bytes": 647942,
+        "content_length_bytes": 0,
+        "content_length_unknown": 11,
+        "rate_limits": 0,
+        "errors": 0,
+        "cache_hits": 0,
+        "elapsed_ms": 2419.800752999999,
+        "discovery_status": "OK",
+        "discovery_source": "v5_instruments"
+      }
+    },
+    "resources": {
+      "wall_ms": 5616,
+      "cpu_user_ms": 404,
+      "cpu_system_ms": 93,
+      "rss_mb": 105.37,
+      "peak_rss_mb": 116.95,
+      "heap_used_mb": 14.07
+    }
+  },
+  "shadow": {
+    "mode": "shadow",
+    "publish_enabled": false,
+    "pinned_bar_open_ms": 1797215400000,
+    "finished_within_bucket": true,
+    "timestamp_utc": "2026-12-14T02:39:03.552Z",
+    "venues": {
+      "BINANCE": {
+        "discovery_ok": false,
+        "eligible_total": 0,
+        "targeted": 0,
+        "stage1_scanned": 0,
+        "stage1_missing": 0,
+        "error": "BINANCE HTTP 451",
+        "stage1_requests": 1,
+        "stage2_requests": 0,
+        "quote_requests": 0,
+        "proxy_requests": 0,
+        "bytes": 224,
+        "content_length_bytes": 224,
+        "content_length_unknown": 0,
+        "rate_limits": 0,
+        "errors": 1,
+        "cache_hits": 0,
+        "elapsed_ms": 184.946066,
+        "discovery_status": "BINANCE HTTP 451",
+        "discovery_source": null
+      },
+      "OKX": {
+        "discovery_ok": true,
+        "eligible_total": 542,
+        "targeted": 542,
+        "stage1_scanned": 542,
+        "stage1_missing": 0,
+        "stage1_shortlisted": 20,
+        "stage2_missing_directional": 0,
+        "stage2_unreconciled": 20,
+        "stage2_confirmed": 0,
+        "elapsed_ms": 105973.01312800028,
+        "stage1_requests": 543,
+        "stage2_requests": 26,
+        "quote_requests": 2,
+        "proxy_requests": 0,
+        "bytes": 1953292,
+        "content_length_bytes": 0,
+        "content_length_unknown": 571,
+        "rate_limits": 0,
+        "errors": 0,
+        "cache_hits": 2,
+        "discovery_status": "OK",
+        "discovery_source": "v5_instruments"
+      },
+      "GATE": {
+        "discovery_ok": true,
+        "eligible_total": 1019,
+        "targeted": 1019,
+        "stage1_scanned": 1019,
+        "stage1_missing": 0,
+        "stage1_shortlisted": 15,
+        "stage2_missing_directional": 0,
+        "stage2_unreconciled": 15,
+        "stage2_confirmed": 0,
+        "elapsed_ms": 148722.2945299999,
+        "stage1_requests": 1020,
+        "stage2_requests": 19,
+        "quote_requests": 2,
+        "proxy_requests": 0,
+        "bytes": 3908498,
+        "content_length_bytes": 3908498,
+        "content_length_unknown": 0,
+        "rate_limits": 0,
+        "errors": 0,
+        "cache_hits": 2,
+        "discovery_status": "OK",
+        "discovery_source": "v4_contracts"
+      },
+      "KUCOIN": {
+        "discovery_ok": true,
+        "eligible_total": 709,
+        "targeted": 709,
+        "stage1_scanned": 634,
+        "stage1_missing": 75,
+        "stage1_shortlisted": 16,
+        "stage2_missing_directional": 1,
+        "stage2_unreconciled": 0,
+        "stage2_confirmed": 4,
+        "elapsed_ms": 137706.7255879998,
+        "stage1_requests": 710,
+        "stage2_requests": 18,
+        "quote_requests": 12,
+        "proxy_requests": 0,
+        "bytes": 3001044,
+        "content_length_bytes": 297,
+        "content_length_unknown": 729,
+        "rate_limits": 0,
+        "errors": 0,
+        "cache_hits": 2,
+        "discovery_status": "OK",
+        "discovery_source": "v1_contracts_active"
+      },
+      "BITGET": {
+        "discovery_ok": true,
+        "eligible_total": 910,
+        "targeted": 910,
+        "stage1_scanned": 910,
+        "stage1_missing": 0,
+        "stage1_shortlisted": 27,
+        "stage2_missing_directional": 0,
+        "stage2_unreconciled": 0,
+        "stage2_confirmed": 9,
+        "elapsed_ms": 177517.596279,
+        "stage1_requests": 911,
+        "stage2_requests": 31,
+        "quote_requests": 20,
+        "proxy_requests": 0,
+        "bytes": 2627341,
+        "content_length_bytes": 0,
+        "content_length_unknown": 962,
+        "rate_limits": 0,
+        "errors": 0,
+        "cache_hits": 2,
+        "discovery_status": "OK",
+        "discovery_source": "v2_mix_contracts"
+      },
+      "MEXC": {
+        "discovery_ok": true,
+        "eligible_total": 1103,
+        "targeted": 1103,
+        "stage1_scanned": 1045,
+        "stage1_missing": 58,
+        "stage1_shortlisted": 27,
+        "stage2_missing_directional": 2,
+        "stage2_unreconciled": 0,
+        "stage2_confirmed": 5,
+        "elapsed_ms": 227419.2981209995,
+        "stage1_requests": 1104,
+        "stage2_requests": 29,
+        "quote_requests": 16,
+        "proxy_requests": 0,
+        "bytes": 6836473,
+        "content_length_bytes": 744140,
+        "content_length_unknown": 2,
+        "rate_limits": 0,
+        "errors": 0,
+        "cache_hits": 2,
+        "discovery_status": "OK",
+        "discovery_source": "v1_contract_detail"
+      }
+    },
+    "totals": {
+      "eligible": 4283,
+      "scanned": 4150,
+      "shortlisted": 105,
+      "confirmed": 18,
+      "ranked_deduped": 17
+    },
+    "top_candidates": [
+      {
+        "market": {
+          "exchange": "BITGET",
+          "native": "MOUSDT",
+          "base": "MO",
+          "symbol": "MOUSDT",
+          "quote": "USDT"
+        },
+        "side": "LONG",
+        "score": 3,
+        "bar_open_ms": 1797215400000,
+        "close": 75.59,
+        "volume_z": 10.6123,
+        "taker_buy_ratio": 1,
+        "entry": 75.59
+      },
+      {
+        "market": {
+          "exchange": "KUCOIN",
+          "native": "KAITOUSDTM",
+          "base": "KAITO",
+          "symbol": "KAITOUSDT",
+          "quote": "USDT"
+        },
+        "side": "LONG",
+        "score": 2.9187428925876153,
+        "bar_open_ms": 1797215400000,
+        "close": 0.1148,
+        "volume_z": 138.532531,
+        "taker_buy_ratio": 0.986457,
+        "entry": 0.1148
+      },
+      {
+        "market": {
+          "exchange": "KUCOIN",
+          "native": "REZUSDTM",
+          "base": "REZ",
+          "symbol": "REZUSDT",
+          "quote": "USDT"
+        },
+        "side": "LONG",
+        "score": 2.755504718329997,
+        "bar_open_ms": 1797215400000,
+        "close": 0.00249,
+        "volume_z": 8.155023,
+        "taker_buy_ratio": 0.959251,
+        "entry": 0.002493
+      },
+      {
+        "market": {
+          "exchange": "BITGET",
+          "native": "DRIFTUSDT",
+          "base": "DRIFT",
+          "symbol": "DRIFTUSDT",
+          "quote": "USDT"
+        },
+        "side": "LONG",
+        "score": 2.1545892381218423,
+        "bar_open_ms": 1797215400000,
+        "close": 0.00701,
+        "volume_z": 4.309178,
+        "taker_buy_ratio": 1,
+        "entry": 0.00702
+      },
+      {
+        "market": {
+          "exchange": "BITGET",
+          "native": "ONGUSDT",
+          "base": "ONG",
+          "symbol": "ONGUSDT",
+          "quote": "USDT"
+        },
+        "side": "LONG",
+        "score": 1.7352984472946813,
+        "bar_open_ms": 1797215400000,
+        "close": 0.05087,
+        "volume_z": 3.470597,
+        "taker_buy_ratio": 1,
+        "entry": 0.05083
+      }
+    ],
+    "resources": {
+      "wall_ms": 96719,
+      "cpu_user_ms": 7554,
+      "cpu_system_ms": 703,
+      "rss_mb": 140.34,
+      "peak_rss_mb": 154.1,
+      "heap_used_mb": 29.24
+    }
+  }
+}

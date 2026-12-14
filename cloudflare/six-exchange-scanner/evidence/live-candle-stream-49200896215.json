@@ -1,0 +1,311 @@
+{
+  "run_id": 49200896215,
+  "job_id": 151357970464,
+  "source_commit": "f7b6c64",
+  "offline_tests": 59,
+  "report": {
+    "target_open_ms": 1797216300000,
+    "active_wall_ms": 43479,
+    "wait_ms": 90870,
+    "cpu_ms": 259.918,
+    "peak_rss_mib": 74.625,
+    "results": [
+      {
+        "exchange": "OKX",
+        "stream": {
+          "connected": true,
+          "frames": 28,
+          "bytes": 4551,
+          "sent": 1,
+          "elapsed_ms": 12903,
+          "reason": "complete"
+        },
+        "comparisons": [
+          {
+            "native": "ETH-USDT-SWAP",
+            "stream": {
+              "open_ms": 1797216300000,
+              "open": 1483.75,
+              "high": 1484.4,
+              "low": 1481.11,
+              "close": 1483.48,
+              "volume": 120424.85
+            },
+            "rest": {
+              "open_ms": 1797216300000,
+              "open": 1483.75,
+              "high": 1484.4,
+              "low": 1481.11,
+              "close": 1483.48,
+              "volume": 120424.85,
+              "base_volume": 12042.485,
+              "quote_volume": 17857164.6959
+            },
+            "match": true,
+            "directional": {
+              "open_ms": 1797216300000,
+              "buy_volume": 31689.769999999997,
+              "sell_volume": 75067.59,
+              "source": "okx_taker_volume_unit_1"
+            },
+            "reconciles": false,
+            "quote": {
+              "price": 1484.13,
+              "ts": 1797216629664
+            },
+            "observations": [
+              {
+                "elapsed_after_close_ms": 1431,
+                "rest_available": true,
+                "match": true,
+                "directional": {
+                  "open_ms": 1797216300000,
+                  "buy_volume": 25383.609999999997,
+                  "sell_volume": 56493.19,
+                  "source": "okx_taker_volume_unit_1"
+                },
+                "reconciles": false
+              },
+              {
+                "elapsed_after_close_ms": 10233,
+                "rest_available": true,
+                "match": true,
+                "directional": {
+                  "open_ms": 1797216300000,
+                  "buy_volume": 31689.769999999997,
+                  "sell_volume": 75067.59,
+                  "source": "okx_taker_volume_unit_1"
+                },
+                "reconciles": false
+              },
+              {
+                "elapsed_after_close_ms": 30222,
+                "rest_available": true,
+                "match": true,
+                "directional": {
+                  "open_ms": 1797216300000,
+                  "buy_volume": 31689.769999999997,
+                  "sell_volume": 75067.59,
+                  "source": "okx_taker_volume_unit_1"
+                },
+                "reconciles": false
+              }
+            ]
+          },
+          {
+            "native": "AAVE-USDT-SWAP",
+            "stream": {
+              "open_ms": 1797216300000,
+              "open": 90.94,
+              "high": 91.09,
+              "low": 90.84,
+              "close": 91.09,
+              "volume": 3505.3
+            },
+            "rest": {
+              "open_ms": 1797216300000,
+              "open": 90.94,
+              "high": 91.09,
+              "low": 90.84,
+              "close": 91.09,
+              "volume": 3505.3,
+              "base_volume": 350.53,
+              "quote_volume": 31886.3311
+            },
+            "match": true,
+            "directional": {
+              "open_ms": 1797216300000,
+              "buy_volume": 1584.2,
+              "sell_volume": 1042.8,
+              "source": "okx_taker_volume_unit_1"
+            },
+            "reconciles": false,
+            "quote": {
+              "price": 91.13,
+              "ts": 1797216630761
+            },
+            "observations": [
+              {
+                "elapsed_after_close_ms": 30741,
+                "rest_available": true,
+                "match": true,
+                "directional": {
+                  "open_ms": 1797216300000,
+                  "buy_volume": 1584.2,
+                  "sell_volume": 1042.8,
+                  "source": "okx_taker_volume_unit_1"
+                },
+                "reconciles": false
+              },
+              {
+                "elapsed_after_close_ms": 30987,
+                "rest_available": true,
+                "match": true,
+                "directional": {
+                  "open_ms": 1797216300000,
+                  "buy_volume": 1584.2,
+                  "sell_volume": 1042.8,
+                  "source": "okx_taker_volume_unit_1"
+                },
+                "reconciles": false
+              },
+              {
+                "elapsed_after_close_ms": 31222,
+                "rest_available": true,
+                "match": true,
+                "directional": {
+                  "open_ms": 1797216300000,
+                  "buy_volume": 1584.2,
+                  "sell_volume": 1042.8,
+                  "source": "okx_taker_volume_unit_1"
+                },
+                "reconciles": false
+              }
+            ]
+          }
+        ],
+        "http": {
+          "stage1_requests": 2,
+          "stage2_requests": 6,
+          "quote_requests": 2,
+          "proxy_requests": 0,
+          "bytes": 40557,
+          "content_length_bytes": 0,
+          "content_length_unknown": 10,
+          "rate_limits": 0,
+          "errors": 0,
+          "cache_hits": 0,
+          "stream_connections": 0,
+          "stream_frames": 0,
+          "stream_bytes": 0,
+          "stream_hits": 0,
+          "stream_seeded": 0,
+          "incremental_reads": 0,
+          "cold_reads": 2,
+          "elapsed_ms": 2111.657637000011,
+          "discovery_status": null,
+          "discovery_source": null
+        }
+      },
+      {
+        "exchange": "GATE",
+        "stream": {
+          "connected": true,
+          "frames": 10,
+          "bytes": 2454,
+          "sent": 2,
+          "elapsed_ms": 12933,
+          "reason": "complete"
+        },
+        "comparisons": [
+          {
+            "native": "ETH_USDT",
+            "stream": {
+              "open_ms": 1797216300000,
+              "open": 1483.75,
+              "high": 1484.39,
+              "low": 1481.21,
+              "close": 1483.54,
+              "volume": 952021
+            },
+            "rest": {
+              "open_ms": 1797216300000,
+              "open": 1483.75,
+              "high": 1484.39,
+              "low": 1481.21,
+              "close": 1483.54,
+              "volume": 952021,
+              "quote_volume": 14116096.52775
+            },
+            "match": true,
+            "directional": null,
+            "reconciles": false,
+            "quote": {
+              "price": 1484,
+              "ts": 1797216603939
+            },
+            "observations": [
+              {
+                "elapsed_after_close_ms": 3540,
+                "rest_available": true,
+                "match": true,
+                "directional": null,
+                "reconciles": false
+              }
+            ]
+          },
+          {
+            "native": "AAVE_USDT",
+            "stream": {
+              "open_ms": 1797216300000,
+              "open": 90.93,
+              "high": 91.07,
+              "low": 90.87,
+              "close": 91.07,
+              "volume": 72724
+            },
+            "rest": {
+              "open_ms": 1797216300000,
+              "open": 90.93,
+              "high": 91.07,
+              "low": 90.87,
+              "close": 91.07,
+              "volume": 72724,
+              "quote_volume": 66164.5451
+            },
+            "match": true,
+            "directional": {
+              "open_ms": 1797216300000,
+              "buy_volume": 11958,
+              "sell_volume": 60766,
+              "trade_count": 144,
+              "source": "gate_bounded_time_range_trades"
+            },
+            "reconciles": true,
+            "quote": {
+              "price": 91.09,
+              "ts": 1797216601208
+            },
+            "observations": [
+              {
+                "elapsed_after_close_ms": 4417,
+                "rest_available": true,
+                "match": true,
+                "directional": {
+                  "open_ms": 1797216300000,
+                  "buy_volume": 11958,
+                  "sell_volume": 60766,
+                  "trade_count": 144,
+                  "source": "gate_bounded_time_range_trades"
+                },
+                "reconciles": true
+              }
+            ]
+          }
+        ],
+        "http": {
+          "stage1_requests": 2,
+          "stage2_requests": 4,
+          "quote_requests": 2,
+          "proxy_requests": 0,
+          "bytes": 366595,
+          "content_length_bytes": 366595,
+          "content_length_unknown": 0,
+          "rate_limits": 0,
+          "errors": 0,
+          "cache_hits": 0,
+          "stream_connections": 0,
+          "stream_frames": 0,
+          "stream_bytes": 0,
+          "stream_hits": 0,
+          "stream_seeded": 0,
+          "incremental_reads": 0,
+          "cold_reads": 2,
+          "elapsed_ms": 3545.438841999974,
+          "discovery_status": null,
+          "discovery_source": null
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,40 @@
+name: One-shot hybrid scanner live verification
+on:
+  pull_request:
+    types: [synchronize]
+    paths:
+      - '.github/workflows/hybrid-scanner-one-shot.yml'
+permissions:
+  contents: read
+jobs:
+  live:
+    if: github.event.pull_request.number == 25 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/cloudflare-do-six-exchange-scanner-20261213'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: cloudflare/six-exchange-scanner
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: One-shot commit gate
+        id: gate
+        run: |
+          if [ "$(git log -1 --format=%s)" = "Probe bounded four-venue native acquisition" ]; then
+            echo 'execute=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'execute=false' >> "$GITHUB_OUTPUT"
+            echo 'ONE_SHOT_NOT_AUTHORIZED_FOR_THIS_COMMIT'
+          fi
+      - name: Offline regression gate
+        if: steps.gate.outputs.execute == 'true'
+        run: |
+          node --check scripts/live-native-acquisition.mjs
+          npm test
+      - name: Bounded native acquisition on previously accessible venues
+        if: steps.gate.outputs.execute == 'true'
+        run: timeout 400s node scripts/live-native-acquisition.mjs

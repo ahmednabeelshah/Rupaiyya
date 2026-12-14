@@ -1,0 +1,115 @@
+{
+  "run_id": 49201568944,
+  "job_id": 151360120790,
+  "source_commit": "adf888c80fd642c4c1caa16f6cf3c40295d1c8d4",
+  "offline_tests": 67,
+  "report": {
+    "target_open_ms": 1797216600000,
+    "active_wall_ms": 3440,
+    "wait_ms": 42793,
+    "cpu_ms": 172.797,
+    "peak_rss_mib": 76.94921875,
+    "results": [
+      {
+        "exchange": "OKX",
+        "comparisons": [
+          {
+            "native": "ETH-USDT-SWAP",
+            "candle_available": false,
+            "reconciles": false
+          },
+          {
+            "native": "AAVE-USDT-SWAP",
+            "candle_available": false,
+            "reconciles": false
+          }
+        ],
+        "http": {
+          "stage1_requests": 2,
+          "stage2_requests": 0,
+          "quote_requests": 0,
+          "proxy_requests": 0,
+          "bytes": 4885,
+          "content_length_bytes": 0,
+          "content_length_unknown": 2,
+          "rate_limits": 0,
+          "errors": 0,
+          "cache_hits": 0,
+          "stream_connections": 0,
+          "stream_frames": 0,
+          "stream_bytes": 0,
+          "stream_hits": 0,
+          "stream_seeded": 0,
+          "incremental_reads": 0,
+          "cold_reads": 2,
+          "elapsed_ms": 492.15432500000315,
+          "discovery_status": null,
+          "discovery_source": null
+        }
+      },
+      {
+        "exchange": "GATE",
+        "comparisons": [
+          {
+            "native": "ETH_USDT",
+            "candle": {
+              "open_ms": 1797216600000,
+              "open": 1483.55,
+              "high": 1488.68,
+              "low": 1482.85,
+              "close": 1483.37,
+              "volume": 1019095,
+              "quote_volume": 15144015.23674
+            },
+            "directional": null,
+            "reconciles": false,
+            "elapsed_after_close_ms": 4154
+          },
+          {
+            "native": "AAVE_USDT",
+            "candle": {
+              "open_ms": 1797216600000,
+              "open": 91.09,
+              "high": 91.32,
+              "low": 91.06,
+              "close": 91.12,
+              "volume": 31706,
+              "quote_volume": 28929.6632
+            },
+            "directional": {
+              "open_ms": 1797216600000,
+              "buy_volume": 8060,
+              "sell_volume": 23646,
+              "trade_count": 105,
+              "source": "gate_bounded_time_range_trades"
+            },
+            "reconciles": true,
+            "elapsed_after_close_ms": 4483
+          }
+        ],
+        "http": {
+          "stage1_requests": 2,
+          "stage2_requests": 5,
+          "quote_requests": 0,
+          "proxy_requests": 0,
+          "bytes": 610010,
+          "content_length_bytes": 610010,
+          "content_length_unknown": 0,
+          "rate_limits": 0,
+          "errors": 0,
+          "cache_hits": 0,
+          "stream_connections": 0,
+          "stream_frames": 0,
+          "stream_bytes": 0,
+          "stream_hits": 0,
+          "stream_seeded": 0,
+          "incremental_reads": 0,
+          "cold_reads": 2,
+          "elapsed_ms": 3391.2222089999996,
+          "discovery_status": null,
+          "discovery_source": null
+        }
+      }
+    ]
+  }
+}
