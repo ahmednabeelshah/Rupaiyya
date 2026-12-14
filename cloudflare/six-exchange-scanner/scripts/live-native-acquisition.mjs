@@ -9,17 +9,24 @@ const boundary=(Math.floor(start/STEP)+1)*STEP;
 const fullFits=boundary-start<=55000 && boundary-start>=4000;
 const deadline=start+390000;
 const results={};
+// Retain the previous two-probe aggregate upper bounds even with four venues.
+let totalFrames=0,totalBytes=0;const active=new Set();
+function stopAll(){for(const stop of [...active])stop("aggregate_resource_limit");}
 async function collect({url,subs,until,handle,maxFrames=4000,allowBinaryJSON=false,binaryDecoder=null}){
+ if(totalFrames>=6000||totalBytes>=16*1024*1024)return {reason:"aggregate_resource_limit",connected:false,frames:0,bytes:0,wall_ms:0};
  let ws,done=false,timer,frames=0,bytes=0,reason="deadline",connected=false;
  const begin=Date.now();
  return new Promise(resolve=>{
-  function finish(why){if(done)return;done=true;reason=why;clearTimeout(timer);try{ws?.close(1000,"bounded research");}catch{}resolve({reason,connected,frames,bytes,wall_ms:Date.now()-begin});}
+  function finish(why){if(done)return;done=true;reason=why;clearTimeout(timer);active.delete(finish);try{ws?.close(1000,"bounded research");}catch{}resolve({reason,connected,frames,bytes,wall_ms:Date.now()-begin});}
+  active.add(finish);
   timer=setTimeout(()=>finish("deadline"),Math.max(1,until-Date.now()));
   try{ws=new WebSocket(url);ws.binaryType="arraybuffer";}catch{finish("connection_error");return;}
   ws.addEventListener("open",()=>{if(done)return;connected=true;try{for(const s of subs)ws.send(JSON.stringify(s));}catch{finish("subscription_error");}});
   ws.addEventListener("message",e=>{
     if(done)return;
-    frames++;bytes+=typeof e.data==="string"?Buffer.byteLength(e.data):e.data?.size??e.data?.byteLength??0;
+    const size=typeof e.data==="string"?Buffer.byteLength(e.data):e.data?.size??e.data?.byteLength??0;
+    frames++;bytes+=size;totalFrames++;totalBytes+=size;
+    if(totalFrames>=6000||totalBytes>=16*1024*1024){stopAll();return;}
     if(frames>=maxFrames||bytes>=8*1024*1024){finish("resource_limit");return;}
     let payload=e.data;
     if(typeof payload!=="string"&&binaryDecoder){
@@ -160,4 +167,4 @@ async function mexc(){
 }
 await Promise.all([mexc().then(x=>results.MEXC=x).catch(e=>results.MEXC={error:String(e)}),bitget().then(x=>results.BITGET=x).catch(e=>results.BITGET={error:String(e)}),kucoin().then(x=>results.KUCOIN=x).catch(e=>results.KUCOIN={error:String(e)}),okx().then(x=>results.OKX=x).catch(e=>results.OKX={error:String(e)})]);
 const used=process.cpuUsage(cpu);
-console.log("NATIVE_ACQUISITION_REPORT "+JSON.stringify({results,wall_ms:Date.now()-start,cpu_ms:(used.user+used.system)/1000,peak_rss_mib:process.resourceUsage().maxRSS/1024,http:client.metrics}));
+console.log("NATIVE_ACQUISITION_REPORT "+JSON.stringify({results,total_frames:totalFrames,total_stream_bytes:totalBytes,wall_ms:Date.now()-start,cpu_ms:(used.user+used.system)/1000,peak_rss_mib:process.resourceUsage().maxRSS/1024,http:client.metrics}));
