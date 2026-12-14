@@ -69,29 +69,71 @@ class FakeFs:
             def document(self, i): return Doc(i)
         return Col()
 
+    def transaction(self):
+        class Tx:
+            def update(self, ref, fields):
+                ref.set(fields, merge=True)
+        return Tx()
+
     def collection_group(self, name):
         fs = self
 
+        class Snapshot:
+            def __init__(self, t, ref):
+                self.t = t
+                self.reference = ref
+                self.exists = True
+            def to_dict(self):
+                return dict(self.t)
+
+        class User:
+            def __init__(self, t):
+                self.t = t.setdefault("_account", {"active_signal_ids": [t["signal_id"]],
+                                                       "active_trade_count": 1})
+            def get(self, transaction=None):
+                return Snapshot(self.t, self)
+            def set(self, d, merge=False):
+                for k, v in d.items():
+                    if isinstance(v, tuple) and v[0] == "remove":
+                        self.t[k] = [x for x in self.t.get(k, []) if x not in v[1]]
+                    else:
+                        self.t[k] = v
+
+        class Ref:
+            def __init__(self, t):
+                self.t = t
+                self.parent = type("Parent", (), {"parent": User(t)})()
+            def get(self, transaction=None):
+                return Snapshot(self.t, self)
+            def set(self, d, merge=False):
+                self.t.update(d)
+
         class Q:
-            def __init__(self): self.f = {}
-            def where(self, k, op, v): self.f[k] = v; return self
+            def __init__(self):
+                self.f = {}
+                self.n = 1001
+            def where(self, k, op, v):
+                self.f[k] = v
+                return self
+            def limit(self, n):
+                self.n = n
+                return self
             def stream(self):
                 if fs.fail:
                     raise RuntimeError("firestore quota")
-                out = []
-                for t in fs.trades:
-                    if all(t.get(k) == v for k, v in self.f.items()):
-                        class R:
-                            reference = type("Ref", (), {"set": lambda s, d, merge=False, t=t: t.update(d),
-                                                         "parent": type("P", (), {"parent": None})()})()
-                        out.append(R())
-                return iter(out)
+                if getattr(fs, "index_failure", False) and self.f:
+                    class FailedPrecondition(Exception):
+                        pass
+                    raise FailedPrecondition("The query requires an index.")
+                return iter([Snapshot(t, Ref(t)) for t in fs.trades
+                             if all(t.get(k) == v for k, v in self.f.items())][:self.n])
         return Q()
 
 
 class FsMod:
     ArrayRemove = staticmethod(lambda x: ("remove", x))
     Increment = staticmethod(lambda n: ("inc", n))
+    transactional = staticmethod(lambda fn: fn)
 
 
 def open_signal(sig_id="BTCUSDT_5000000", **over):
@@ -136,30 +178,55 @@ class TestWrites(Base):
         self.assertTrue(self.sb.docs[("signals", "BTCUSDT_5000001")]["fs_pending"])
         self.assertTrue(self.store.fs_down)
 
-    def test_missing_trade_index_does_not_disable_signal_mirror(self):
-        class FailedPrecondition(Exception):
-            pass
+    def test_missing_trade_index_falls_back_and_closes_legacy_trade(self):
+        now = datetime.datetime.now(UTC)
+        self.seed(open_signal(global_status="EXPIRED", shadow_final=True, fs_pending=True,
+                              exit_price=99.8, actual_outcome_r=-0.333, closed_at=now))
+        self.fs.index_failure = True
+        self.fs.trades.append({"signal_id": "BTCUSDT_5000000", "status": "ACTIVE"})
+        self.assertEqual(self.store.heal(), 1)
+        self.assertTrue(self.store.trade_index_unavailable)
+        self.assertFalse(self.store.fs_down)
+        trade = self.fs.trades[0]
+        self.assertEqual(trade["status"], "CLOSED")
+        self.assertEqual(trade["close_reason"], "EXPIRED")
+        self.assertEqual(trade["closed_at"], now)
+        self.assertEqual(trade["_account"]["active_trade_count"], 0)
+        self.assertEqual(trade["_account"]["active_signal_ids"], [])
+        self.assertFalse(self.sb.docs[("signals", "BTCUSDT_5000000")]["fs_pending"])
+        self.store.mark_pending("BTCUSDT_5000000")
+        self.assertEqual(self.store.heal(), 1)
+        self.assertEqual(trade["_account"]["active_trade_count"], 0)
+
+    def test_terminal_mirror_remains_pending_until_trade_close(self):
+        now = datetime.datetime.now(UTC)
+        self.store.write_signal("BTCUSDT_5000000", {"global_status": "SL_HIT",
+            "shadow_final": True, "exit_price": 99.4, "actual_outcome_r": -1, "closed_at": now})
+        self.assertTrue(self.sb.docs[("signals", "BTCUSDT_5000000")]["fs_pending"])
+        self.assertTrue(self.store.close_user_trades("BTCUSDT_5000000", "SL_HIT", 99.4, -1, now))
+        self.assertFalse(self.sb.docs[("signals", "BTCUSDT_5000000")]["fs_pending"])
+
+    def test_bounded_fallback_never_clears_incomplete_inventory(self):
+        self.fs.index_failure = True
+        self.fs.trades = [{"signal_id": "ETHUSDT_5000001", "status": "CLOSED"} for _ in range(1001)]
         self.seed(open_signal(global_status="EXPIRED", shadow_final=True, fs_pending=True))
-        query = Mock()
-        query.where.return_value = query
-        query.stream.side_effect = FailedPrecondition("The query requires an index.")
-        with patch.object(self.fs, "collection_group", return_value=query):
-            self.assertEqual(self.store.heal(), 0)
-            self.assertTrue(self.store.trade_index_unavailable)
-            self.assertFalse(self.store.fs_down)
-            self.assertTrue(self.sb.docs[("signals", "BTCUSDT_5000000")]["fs_pending"])
-            new = "ETHUSDT_5000001"
-            self.store.write_signal(new, open_signal(new, symbol="ETHUSDT"))
-            self.assertFalse(self.sb.docs[("signals", new)]["fs_pending"])
-            self.assertEqual(self.fs.docs[("signals", new)]["global_status"], "OPEN")
-            self.assertFalse(self.store.close_user_trades(new, "SL_HIT", 1, -1, None))
-            query.stream.assert_called_once()
+        self.assertEqual(self.store.heal(), 0)
+        self.assertTrue(self.sb.docs[("signals", "BTCUSDT_5000000")]["fs_pending"])
+        self.assertFalse(self.store.fs_down)
+
+    def test_explicit_orphan_repair(self):
+        now = datetime.datetime.now(UTC)
+        self.seed(open_signal(global_status="EXPIRED", shadow_final=True, fs_pending=False,
+                              exit_price=99.8, actual_outcome_r=-0.333, closed_at=now))
+        self.fs.trades.append({"signal_id": "BTCUSDT_5000000", "status": "ACTIVE"})
+        self.assertEqual(self.store.heal(reconcile_orphans=True), 1)
+        self.assertEqual(self.fs.trades[0]["status"], "CLOSED")
 
     def test_no_mirror_configured_means_supabase_only(self):
         s = SignalStore(None, sb=self.sb)
         s.write_signal("BTCUSDT_5000001", {"global_status": "OPEN"})
         self.assertNotIn("fs_pending", self.sb.docs[("signals", "BTCUSDT_5000001")])
-        self.assertTrue(s.close_user_trades("BTCUSDT_5000001", "SL_HIT", 1, -1, None))
+        self.assertFalse(s.close_user_trades("BTCUSDT_5000001", "SL_HIT", 1, -1, None))
 
     def test_heal_repairs_mirror_and_clears_flag(self):
         self.fs.fail = True
@@ -191,6 +258,18 @@ class TestLifecycle(Base):
         self.assertEqual(self.fs.docs[("signals", "BTCUSDT_5000000")]["global_status"], "SL_HIT")
         self.assertEqual(self.fs.trades[0]["status"], "CLOSED")
         self.assertFalse(sb["fs_pending"])
+
+    def test_short_stop_closes_and_preserves_actual_event_fields(self):
+        self.seed(open_signal(side="SHORT", sl=100.6, active_sl=100.6, tp1=99.4, tp2=98.8))
+        self.fs.trades.append({"signal_id": "BTCUSDT_5000000", "status": "ACTIVE"})
+        scanner_5m.manage_open_signals({"BTCUSDT": 102.0})
+        trade = self.fs.trades[0]
+        self.assertEqual(trade["status"], "CLOSED")
+        self.assertEqual(trade["close_reason"], "SL_HIT")
+        self.assertEqual(trade["exit_price"], 100.6)
+        self.assertEqual(trade["realized_r"], -1.0)
+        self.assertIsInstance(trade["closed_at"], datetime.datetime)
+        self.assertEqual(trade["_account"]["active_trade_count"], 0)
 
     def test_tp2_and_realized_r(self):
         self.seed(open_signal())
