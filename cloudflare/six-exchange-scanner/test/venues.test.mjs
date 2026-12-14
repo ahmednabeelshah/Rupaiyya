@@ -107,3 +107,50 @@ test("Gate live fractional-second REST timestamps normalize to milliseconds",asy
   assert.equal(d.buy_volume,3);assert.equal(d.sell_volume,2);
   assert.equal((await c.readQuote(market)).ts,1797216303614);
 });
+
+for(const mode of ["complete","truncated","wrong-volume","duplicate","refused","aggregate-complete"]){
+  test("OKX exact bounded trade recovery: "+mode,async()=>{
+    const open=100*STEP_MS,market={exchange:"OKX",native:"AAVE-USDT-SWAP"};
+    const cache=new Map([["OKX:"+market.native,[{open_ms:open,volume:5}]]]);
+    const calls=[];
+    const trade=(id,ts,sz,side)=>({instId:market.native,tradeId:id,ts:String(ts),sz:String(sz),side});
+    const rows=[trade("4",open+STEP_MS,99,"buy"),trade("3",open+2,2,"sell"),trade("2",open+1,3,"buy"),trade("1",open-1,99,"sell")];
+    if(mode==="truncated")rows.pop();
+    if(mode==="wrong-volume")rows[1].sz="1";
+    if(mode==="duplicate")rows[1].tradeId="2";
+    const c=createHybridVenueClient({candleCache:cache,fetcher:async url=>{
+      calls.push(url);
+      if(url.includes("taker-volume-contract")){
+        if(mode==="refused")return response(451);
+        return new Response(JSON.stringify({code:"0",data:[[String(open),"2",mode==="aggregate-complete"?"3":"1"]]}));
+      }
+      assert.equal(new URL(url).searchParams.get("limit"),"500");
+      return new Response(JSON.stringify({code:"0",data:rows}));
+    }});
+    c.beginBatch(4);
+    if(mode==="refused"){
+      await assert.rejects(c.readDirectional(market,open),e=>e.status===451);
+      assert.equal(calls.length,1);return;
+    }
+    const d=await c.readDirectional(market,open);
+    if(mode==="complete"||mode==="aggregate-complete"){
+      assert.equal(d.buy_volume,3);assert.equal(d.sell_volume,2);
+      assert.equal(d.source,mode==="complete"?"okx_recent_trades_exact":"okx_taker_volume_unit_1");
+    }else assert.equal(d,null);
+    assert.equal(calls.length,mode==="aggregate-complete"?1:2);
+    assert.ok(c.requestsRemaining()>=2);
+  });
+}
+test("Gate trade requests opt into documented microsecond timestamps",async()=>{
+  const open=1797216000000,market={exchange:"GATE",native:"ETH_USDT"};
+  const c=createHybridVenueClient({fetcher:async(url,options)=>{
+    assert.equal(options.headers.timeUnit,"microsecond");
+    return new Response(JSON.stringify([
+      {id:"1",contract:market.native,create_time_us:open*1000+1,size:"2"},
+      {id:"2",contract:market.native,create_time_us:(open+STEP_MS)*1000-1,size:"-3"},
+      {id:"3",contract:market.native,create_time_us:(open+STEP_MS)*1000,size:"99"}
+    ]));
+  }});
+  const d=await c.readDirectional(market,open);
+  assert.equal(d.buy_volume,2);assert.equal(d.sell_volume,3);
+});
