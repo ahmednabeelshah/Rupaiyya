@@ -1,5 +1,6 @@
-// Explicit direct PostgreSQL TLS transport. No service key, credential output or schedules.
+// Explicit direct or Session pooler PostgreSQL TLS transport. No service key, credential output or schedules.
 import {execFileSync} from "node:child_process";
+import {scopedPgEnv} from "./scoped-postgres.mjs";
 import {appendCheckpoint,syncCheckpoint,SEGMENT,SNAPSHOT_MAX,DELTA_MAX} from "./incremental-checkpoint.mjs";
 const writer="scanner_checkpoint_journal_writer_v1";
 const reader=mode=>"scanner_checkpoint_"+mode+"_runner_v1";
@@ -10,8 +11,8 @@ const digest=x=>{assert(typeof x==="string"&&/^[a-f0-9]{64}$/.test(x),"invalid d
 export function postgresJournal({mode,access,env=process.env,execute=execFileSync}){
  assert((mode==="live"||mode==="fixture")&&(access==="read"||access==="write"),"journal mode/access");
  const role=access==="read"?reader(mode):writer;
- assert((access==="read"||mode==="live")&&env.PGUSER===role&&env.PGSSLMODE==="verify-full"&&env.PGDATABASE==="postgres"&&/^db\.[a-z0-9]+\.supabase\.co$/.test(env.PGHOST||"")&&env.PGSSLROOTCERT&&env.PGPASSWORD,"scoped journal credentials required");
- const pgEnv={PATH:env.PATH,PGHOST:env.PGHOST,PGPORT:"5432",PGUSER:role,PGDATABASE:"postgres",PGSSLMODE:"verify-full",PGSSLROOTCERT:env.PGSSLROOTCERT,PGCONNECT_TIMEOUT:"10",PGPASSWORD:env.PGPASSWORD};
+ assert(access==="read"||mode==="live","scoped journal credentials required");
+ const pgEnv=scopedPgEnv(role,env);
  function q(sql){
   let r;try{r=JSON.parse(execute("psql",["-X","-w","-A","-t","-v","ON_ERROR_STOP=1"],{input:sql+"\n",env:pgEnv,encoding:"utf8",timeout:30000,maxBuffer:16*1024*1024,stdio:["pipe","pipe","pipe"]}));}catch{throw Error("scoped journal query refused")}
   assert(r.current_user===role&&r.session_user===role,"journal identity mismatch");return r.data;

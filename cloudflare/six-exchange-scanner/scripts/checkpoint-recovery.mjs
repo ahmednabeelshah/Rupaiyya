@@ -1,6 +1,7 @@
 // Read-only checkpoint recovery. Never calls exchanges, writes the DB, or publishes.
 import {createHash} from "node:crypto";
 import {execFileSync} from "node:child_process";
+import {scopedPgEnv} from "./scoped-postgres.mjs";
 import {mkdtempSync,writeFileSync,linkSync,rmSync} from "node:fs";
 import {dirname,join} from "node:path";
 import {pathToFileURL} from "node:url";
@@ -13,10 +14,7 @@ const readSql="select revision,bar,payload,digest from scanner_checkpoint_v1.sta
 export function createScopedRecoveryQuery(mode,env=process.env,execute=execFileSync){
  assert(mode==="fixture"||mode==="live","invalid mode");
  assert(env.PGUSER===role(mode)&&env.PGSSLMODE==="verify-full","scoped runner and verified TLS required");
- assert(/^db\.[a-z0-9]+\.supabase\.co$/.test(env.PGHOST||"")&&env.PGDATABASE==="postgres"&&env.PGSSLROOTCERT,"explicit direct database and CA required");
- // Whitelist libpq settings; no service, URL, proxy, startup options or inherited credentials.
- const pgEnv={PATH:env.PATH,PGHOST:env.PGHOST,PGPORT:"5432",PGUSER:env.PGUSER,PGDATABASE:"postgres",PGSSLMODE:"verify-full",PGSSLROOTCERT:env.PGSSLROOTCERT,PGCONNECT_TIMEOUT:"10"};
- if(env.PGPASSWORD)pgEnv.PGPASSWORD=env.PGPASSWORD;
+ const pgEnv=scopedPgEnv(role(mode),env);
  return async(sql,p)=>{
   assert(sql===readSql&&p.length===1&&p[0]===mode,"read-only scoped query required");
   const statement="select json_build_object('current_user',current_user,'session_user',session_user,'rows',coalesce((select json_agg(json_build_object('revision',revision::text,'bar',bar::text,'payload',encode(payload,'hex'),'digest',digest)) from scanner_checkpoint_v1.state where mode='"+mode+"'),'[]'::json))";

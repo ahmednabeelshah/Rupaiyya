@@ -2,7 +2,7 @@ name: Incremental checkpoint regression
 on:
   push:
     branches: [feat/distributed-5m-orchestration-20261214]
-    paths: ['.github/workflows/incremental-checkpoint.yml','cloudflare/six-exchange-scanner/scripts/incremental-checkpoint.mjs','cloudflare/six-exchange-scanner/scripts/postgres-journal.mjs','cloudflare/six-exchange-scanner/test/incremental-checkpoint.test.mjs']
+    paths: ['.github/workflows/incremental-checkpoint.yml','cloudflare/six-exchange-scanner/scripts/incremental-checkpoint.mjs','cloudflare/six-exchange-scanner/scripts/postgres-journal.mjs','cloudflare/six-exchange-scanner/test/incremental-checkpoint.test.mjs','cloudflare/six-exchange-scanner/scripts/scoped-postgres.mjs','cloudflare/six-exchange-scanner/test/scoped-postgres.test.mjs']
 permissions:
   contents: read
 jobs:
@@ -16,6 +16,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node --test cloudflare/six-exchange-scanner/test/incremental-checkpoint.test.mjs
+      - run: node --test cloudflare/six-exchange-scanner/test/incremental-checkpoint.test.mjs cloudflare/six-exchange-scanner/test/scoped-postgres.test.mjs
       - working-directory: cloudflare/six-exchange-scanner
         run: npm test

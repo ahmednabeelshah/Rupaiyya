@@ -19,7 +19,44 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node --test cloudflare/six-exchange-scanner/test/incremental-checkpoint.test.mjs cloudflare/six-exchange-scanner/test/checkpoint-recovery.test.mjs cloudflare/six-exchange-scanner/test/distributed-cycle.test.mjs
+      - run: node --test cloudflare/six-exchange-scanner/test/incremental-checkpoint.test.mjs cloudflare/six-exchange-scanner/test/checkpoint-recovery.test.mjs cloudflare/six-exchange-scanner/test/distributed-cycle.test.mjs cloudflare/six-exchange-scanner/test/scoped-postgres.test.mjs cloudflare/six-exchange-scanner/test/checkpoint-live-seed.test.mjs
+  pooler-preflight:
+    if: github.run_attempt == 1 && github.event.head_commit.message == 'Verify scoped Session pooler compatibility once'
+    needs: regression
+    runs-on: ubuntu-latest
+    environment: scanner-checkpoint-validation
+    timeout-minutes: 3
+    env:
+      PGHOST: ${{ vars.SCANNER_CHECKPOINT_PGHOST }}
+      SCANNER_CHECKPOINT_PROJECT_REF: ${{ vars.SCANNER_CHECKPOINT_PROJECT_REF }}
+      PGPORT: ${{ vars.SCANNER_CHECKPOINT_PGPORT }}
+      PGDATABASE: postgres
+      PGSSLMODE: verify-full
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Read-only Session pooler authentication
+        env:
+          CA: ${{ secrets.SCANNER_CHECKPOINT_CA }}
+          WRITER_PASSWORD: ${{ secrets.SCANNER_CHECKPOINT_JOURNAL_PASSWORD }}
+          RECOVERY_PASSWORD: ${{ secrets.SCANNER_CHECKPOINT_RECOVERY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$(mktemp -d)"
+          trap 'rm -rf -- "$d"' EXIT
+          export PGSSLROOTCERT="$d/ca.pem"
+          test -n "$CA" && test -n "$WRITER_PASSWORD" && test -n "$RECOVERY_PASSWORD"
+          printf '%s\n' "$CA" > "$PGSSLROOTCERT"
+          command -v psql >/dev/null
+          node -e 'if(!/^aws-.*\.pooler\.supabase\.com$/.test(process.env.PGHOST||""))process.exit(1)'
+          PGUSER=scanner_checkpoint_journal_writer_v1 PGPASSWORD="$WRITER_PASSWORD" node cloudflare/six-exchange-scanner/scripts/journal-acceptance.mjs writer-preflight
+          PGUSER=scanner_checkpoint_live_runner_v1 PGPASSWORD="$RECOVERY_PASSWORD" node cloudflare/six-exchange-scanner/scripts/journal-acceptance.mjs reader-preflight
+          echo 'Scoped Session pooler TLS and role checks passed; no writes or acquisition'
   seed:
     if: github.run_attempt == 1 && github.event.head_commit.message == 'Authorize private incremental checkpoint acceptance once'
     needs: regression
@@ -32,6 +69,8 @@ jobs:
       digest: ${{ steps.seed.outputs.digest }}
     env:
       PGHOST: ${{ vars.SCANNER_CHECKPOINT_PGHOST }}
+      SCANNER_CHECKPOINT_PROJECT_REF: ${{ vars.SCANNER_CHECKPOINT_PROJECT_REF }}
+      PGPORT: ${{ vars.SCANNER_CHECKPOINT_PGPORT }}
       PGDATABASE: postgres
       PGSSLMODE: verify-full
     steps:
@@ -81,6 +120,8 @@ jobs:
     timeout-minutes: 10
     env:
       PGHOST: ${{ vars.SCANNER_CHECKPOINT_PGHOST }}
+      SCANNER_CHECKPOINT_PROJECT_REF: ${{ vars.SCANNER_CHECKPOINT_PROJECT_REF }}
+      PGPORT: ${{ vars.SCANNER_CHECKPOINT_PGPORT }}
       PGDATABASE: postgres
       PGSSLMODE: verify-full
       PGUSER: scanner_checkpoint_live_runner_v1
@@ -123,6 +164,8 @@ jobs:
     timeout-minutes: 3
     env:
       PGHOST: ${{ vars.SCANNER_CHECKPOINT_PGHOST }}
+      SCANNER_CHECKPOINT_PROJECT_REF: ${{ vars.SCANNER_CHECKPOINT_PROJECT_REF }}
+      PGPORT: ${{ vars.SCANNER_CHECKPOINT_PGPORT }}
       PGDATABASE: postgres
       PGSSLMODE: verify-full
       PGUSER: scanner_checkpoint_live_runner_v1

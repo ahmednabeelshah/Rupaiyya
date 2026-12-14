@@ -1,5 +1,6 @@
 // Insert-only live checkpoint. Credentials are injected by the authorized runner.
 import {execFileSync} from "node:child_process";
+import {scopedPgEnv} from "./scoped-postgres.mjs";
 import {readFileSync,statSync} from "node:fs";
 import {createHash} from "node:crypto";
 import {gzipSync} from "node:zlib";
@@ -10,8 +11,8 @@ const ROLE="scanner_checkpoint_live_seed_v1",MAX_RAW=256*1024*1024,MAX_PACKED=8*
 const assert=(ok,msg)=>{if(!ok)throw Error(msg);};
 const sha=b=>createHash("sha256").update(b).digest("hex");
 export function createSeedExecutor(env=process.env,execute=execFileSync){
- assert(env.PGUSER===ROLE&&env.PGSSLMODE==="verify-full"&&env.PGDATABASE==="postgres"&&/^db\.[a-z0-9]+\.supabase\.co$/.test(env.PGHOST||"")&&env.PGSSLROOTCERT&&env.PGPASSWORD,"scoped seed identity and TLS required");
- const pgEnv={PATH:env.PATH,PGHOST:env.PGHOST,PGPORT:"5432",PGUSER:ROLE,PGDATABASE:"postgres",PGSSLMODE:"verify-full",PGSSLROOTCERT:env.PGSSLROOTCERT,PGCONNECT_TIMEOUT:"10",PGPASSWORD:env.PGPASSWORD};
+ assert(env.PGUSER===ROLE,"scoped seed identity and TLS required");
+ const pgEnv=scopedPgEnv(ROLE,env);
  return sql=>{
   let data;
   try{data=JSON.parse(execute("psql",["-X","-w","-A","-t","-v","ON_ERROR_STOP=1"],{input:sql+"\n",env:pgEnv,encoding:"utf8",timeout:30000,maxBuffer:16384,stdio:["pipe","pipe","pipe"]}));}catch{throw Error("scoped seed connection or insert failed");}
