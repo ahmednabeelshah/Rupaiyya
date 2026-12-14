@@ -1,0 +1,28 @@
+name: Distributed scanner offline policy parity
+on:
+  push:
+    branches: [feat/distributed-5m-orchestration-20261214]
+    paths:
+      - '.github/workflows/distributed-scanner-parity.yml'
+      - 'cloudflare/six-exchange-scanner/test/distributed-production-parity.test.mjs'
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-distributed-policy-parity
+  cancel-in-progress: false
+jobs:
+  parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compare actual legacy diagnostic with distributed core
+        run: node --test cloudflare/six-exchange-scanner/test/distributed-production-parity.test.mjs
