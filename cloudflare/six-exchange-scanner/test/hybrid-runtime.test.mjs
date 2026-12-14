@@ -1,0 +1,55 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { HybridShadowCycle } from "../src/hybrid-runtime.mjs";
+import { EXCHANGES, STEP_MS, DEFAULT_PARAMS } from "../src/core.mjs";
+
+const now = 100*STEP_MS+1000;
+const market=(exchange,native)=>({exchange,native,base:native,symbol:native+"USDT"});
+function bars(candidate) {
+  return Array.from({length:24},(_,i)=>{
+    const close=100+i;
+    return {open_ms:Math.floor(now/STEP_MS)*STEP_MS-(24-i)*STEP_MS,
+      open:close-1, high:close+0.1, low:close-1.1, close,
+      volume:candidate&&i===23?100:1};
+  });
+}
+function client() {
+  const calls=[];
+  let remaining=40;
+  return {calls, metrics:{}, beginBatch(n){remaining=n;},requestsRemaining(){return remaining;},
+    async discover(ex){remaining--;calls.push(["discover",ex]);return [market(ex,ex)];},
+    async readCandles(m){remaining--;calls.push(["candles",m.native]);return bars(m.exchange==="BINANCE");},
+    async readDirectional(m,open){remaining--;calls.push(["directional",m.native]);return {open_ms:open,buy_volume:90,sell_volume:10};},
+    async readQuote(m){remaining--;calls.push(["quote",m.native]);return {price:123,ts:now};}
+  };
+}
+test("actual runtime cycle discovers all six venues and only acquires shortlisted directional volume",async()=>{
+  const c=client(), cycle=new HybridShadowCycle(c,now,DEFAULT_PARAMS,new Set(),()=>now);
+  await cycle.advance(); assert.equal(c.calls.filter(x=>x[0]==="discover").length,EXCHANGES.length);
+  await cycle.advance(); assert.equal(c.calls.filter(x=>x[0]==="candles").length,EXCHANGES.length);
+  assert.equal(c.calls.filter(x=>x[0]==="directional").length,0);
+  await cycle.advance();
+  assert.deepEqual(c.calls.filter(x=>x[0]==="directional"),[["directional","BINANCE"]]);
+  assert.equal(cycle.summary().complete,true);
+  assert.equal(cycle.summary().publish_enabled,false);
+});
+test("bucket deadline fails closed with unscanned markets",async()=>{
+  let clock=now;
+  const c=client(),cycle=new HybridShadowCycle(c,now,DEFAULT_PARAMS,new Set(),()=>clock);
+  await cycle.advance();
+  clock=101*STEP_MS;
+  await cycle.advance();
+  assert.equal(cycle.done,true);
+  assert.equal(cycle.summary().complete,false);
+  assert.equal(cycle.summary().reason,"closed_bucket_deadline");
+  assert.equal(c.calls.filter(x=>x[0]==="candles").length,0);
+});
+test("unreconciled directional volume cannot complete a scan",async()=>{
+  const c=client();
+  c.readDirectional=async(m,open)=>({open_ms:open,buy_volume:1,sell_volume:1});
+  const cycle=new HybridShadowCycle(c,now,DEFAULT_PARAMS,new Set(),()=>now);
+  await cycle.advance();await cycle.advance();await cycle.advance();
+  assert.equal(cycle.summary().complete,false);
+  assert.equal(cycle.summary().venues.BINANCE.directional_unreconciled,1);
+  assert.equal(cycle.summary().ranked_deduped,0);
+});

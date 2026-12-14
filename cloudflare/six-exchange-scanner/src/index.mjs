@@ -4,6 +4,8 @@ import {
   signalPayload, subscriptionMessages, filterPausedMarkets,
 } from "./core.mjs";
 import { readScannerConfiguration, publishCandidate } from "./supabase.mjs";
+import { createHybridVenueClient } from "./venues.mjs";
+import { HybridShadowCycle } from "./hybrid-runtime.mjs";
 
 const HOSTS = new Set([
   "fstream.binance.com","api.binance.com","ws.bitget.com","api.bitget.com",
@@ -106,6 +108,8 @@ export class ScannerDO {
     this.budget={day:null,active_ms:0,running_since_ms:0,incoming_messages:0,incoming_by_exchange:{},alarm_count:0,
       cache_bytes:0,stop_reason:null,cache_flushes:0};
     this.stoppingForBudget=false;
+    this.hybridMode=env.HYBRID_SHADOW_ENABLED==="true";
+    this.hybridCycle=null; this.hybridBusy=false;
     this.ready=this.ctx.blockConcurrencyWhile(async()=>{await this.initialize();});
   }
   async initialize(){
@@ -140,7 +144,12 @@ export class ScannerDO {
     if(this.budget.cache_bytes>MAX_CACHE_BYTES)this.budget.stop_reason="daily_cache_size_limit";
     const savedStatus=this.ctx.storage.sql.exec("SELECT payload FROM scanner_status WHERE singleton=1").toArray()[0];
     if(savedStatus) {
-      try { this.supabaseReadAt=JSON.parse(savedStatus.payload)?.supabase_shadow_read_at||0; } catch {}
+      try { const prior=JSON.parse(savedStatus.payload); this.supabaseReadAt=prior?.supabase_shadow_read_at||0;
+        if(this.hybridMode&&prior?.last_scan?.mode==="hybrid_shadow") {
+          this.lastScanMetrics=prior.last_scan;
+          if(prior.last_scan.phase!=="done") this.lastScanMetrics={...prior.last_scan,complete:false,reason:"runtime_restarted",phase:"done"};
+        }
+      } catch {}
     }
     await this.persistBudget();
     this.initialized=true;
@@ -167,7 +176,7 @@ export class ScannerDO {
     this.stopped=true; this.enabled=false;
     for(const socket of this.sockets.values())try{socket.close(1000,"free resource guard: "+reason);}catch{}
     this.sockets.clear();
-    try{await this.flushCache();}catch{}
+    try{if(this.hybridMode) await this.saveHybridStatus(); else await this.flushCache();}catch{}
     await this.persistBudget();
     await this.ctx.storage.deleteAlarm();
     this.stoppingForBudget=false;
@@ -224,10 +233,16 @@ export class ScannerDO {
     this.rollBudgetDay();
     if(this.budget.stop_reason||this.activeMsToday()>=MAX_ACTIVE_MS_PER_DAY||
        this.budget.incoming_messages>=MESSAGE_STOP_THRESHOLD||this.budget.cache_bytes>MAX_CACHE_BYTES)return;
+    if(this.hybridMode&&this.env.PUBLISH_ENABLED==="true") throw new Error("Hybrid runtime is shadow-only");
     this.enabled=true; this.stopped=false; this.startedAt=timeNow();
     this.budget.running_since_ms=this.startedAt;
     await this.persistBudget();
     try {
+      if(this.hybridMode) {
+        this.hybridCycle=null;
+        await this.ctx.storage.setAlarm(timeNow()+1000);
+        return;
+      }
       await this.refreshMarkets(true);
       for(const exchange of EXCHANGES) {
         if(this.markets[exchange].length) await this.connect(exchange);
@@ -246,7 +261,7 @@ export class ScannerDO {
     this.stopped=true; this.enabled=false;
     for(const socket of this.sockets.values()) try{socket.close(1000,"operator stop");}catch{}
     this.sockets.clear();
-    try{await this.flushCache();}finally{
+    try{if(this.hybridMode) await this.saveHybridStatus(); else await this.flushCache();}finally{
       await this.persistBudget();
       await this.ctx.storage.deleteAlarm();
     }
@@ -602,6 +617,38 @@ export class ScannerDO {
     const published=await publishCandidate(this.env,payload);
     return {candidate_count:ranked.length,published,signal_id:published?payload.signal_id:null};
   }
+  async saveHybridStatus(){
+    if(this.hybridCycle) this.lastScanMetrics=this.hybridCycle.summary();
+    if(this.lastScanMetrics?.mode==="hybrid_shadow"&&!this.enabled&&this.lastScanMetrics.phase!=="done") {
+      this.lastScanMetrics={...this.lastScanMetrics,phase:"done",complete:false,reason:this.budget.stop_reason||"operator_stop"};
+    }
+    this.ctx.storage.sql.exec("INSERT INTO scanner_status(singleton,payload,updated_ms) VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET payload=excluded.payload,updated_ms=excluded.updated_ms",JSON.stringify(this.status()),timeNow());
+  }
+  async hybridAlarm(){
+    if(this.hybridBusy) return;
+    this.hybridBusy=true;
+    try {
+      if(this.env.PUBLISH_ENABLED==="true") { await this.stop(); return; }
+      if(!this.hybridCycle) {
+        const config=await readScannerConfiguration(this.env);
+        this.supabaseReadAt=timeNow();
+        this.pausedSymbols=config.paused;
+        this.hybridCycle=new HybridShadowCycle(createHybridVenueClient({maxAttempts:1}),timeNow(),
+          validateParams({...DEFAULT_PARAMS,...config.params}),config.paused);
+      }
+      if(!this.enabled||this.stopped) return;
+      await this.hybridCycle.advance();
+      if(!this.enabled||this.stopped) return;
+      await this.saveHybridStatus();
+      await this.persistBudget();
+      if(this.hybridCycle.done) { await this.stop(); return; }
+      await this.ctx.storage.setAlarm(timeNow()+1000);
+    } catch(e) {
+      this.failures.hybrid_alarm=(this.failures.hybrid_alarm||0)+1;
+      if(this.hybridCycle) { this.hybridCycle.reason=String(e?.message||e).slice(0,160); this.hybridCycle.phase="done"; }
+      await this.stop();
+    } finally { this.hybridBusy=false; }
+  }
   async alarm(){
     await this.ready;
     if(!this.enabled||this.stopped)return;
@@ -609,6 +656,7 @@ export class ScannerDO {
     this.budget.alarm_count++;
     try {
       if(await this.enforceBudget())return;
+      if(this.hybridMode) { await this.hybridAlarm(); return; }
       await this.pingAndRefresh();
       if(timeNow()-this.lastFlush>=CACHE_FLUSH_MS) await this.flushCache();
       if(timeNow()%STEP_MS<60_000) await this.evaluateBucket();

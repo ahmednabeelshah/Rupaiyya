@@ -7,6 +7,7 @@ usage_model = "standard"
 [vars]
 SCANNER_ENABLED = "false"
 PUBLISH_ENABLED = "false"
+HYBRID_SHADOW_ENABLED = "false"
 
 [triggers]
 crons = ["0 * * * *"]

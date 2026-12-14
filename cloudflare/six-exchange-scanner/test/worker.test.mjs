@@ -190,3 +190,16 @@ test("budget usage and cache footprint survive object restart",async()=>{
   assert.equal(obj.budget.cache_flushes,1);
   assert.equal(JSON.parse(ctx.storage.sql.statusRow.payload).service,"rupaiyya-six-exchange-scanner");
 });
+
+
+test("opt-in hybrid runtime starts through the actual DO without opening any legacy trade sockets",async()=>{
+  const ctx=makeCtx(),obj=new ScannerDO(ctx,{...env,SCANNER_ENABLED:"true",HYBRID_SHADOW_ENABLED:"true"});
+  await obj.ready; await obj.start();
+  assert.equal(obj.enabled,true);assert.equal(obj.sockets.size,0);assert.ok(ctx.storage.alarm);
+  await obj.stop();assert.equal(obj.enabled,false);assert.equal(ctx.storage.alarm,null);
+});
+test("hybrid runtime cannot start with publication enabled",async()=>{
+  const ctx=makeCtx(),obj=new ScannerDO(ctx,{...env,SCANNER_ENABLED:"true",HYBRID_SHADOW_ENABLED:"true",PUBLISH_ENABLED:"true"});
+  await obj.ready;await assert.rejects(obj.start(),/shadow-only/);
+  assert.equal(obj.enabled,false);assert.equal(ctx.storage.alarm,null);
+});
