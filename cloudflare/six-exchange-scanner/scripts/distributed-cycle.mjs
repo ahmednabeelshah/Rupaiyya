@@ -87,6 +87,10 @@ async function main(){
   const report=await measured(()=>verify(p));console.log("DISTRIBUTED_FIXTURE_REPORT "+JSON.stringify(report));assert(report.complete&&report.venues.every(v=>v.scanned===3)&&report.ranked===3,"fixture gate failed");
  }else if(stage==="live"){
   assert(process.env.GITHUB_ACTIONS==="true"&&process.env.GITHUB_RUN_ATTEMPT==="1","bounded runner only");
+  const first=Date.now(),next=Math.floor(first/STEP_MS)*STEP_MS+STEP_MS;
+  // No request was made by the prior phase skip. Wait at most two minutes
+  // before the single authorized bounded development cycle, never retry it.
+  if(next-first<120000)await new Promise(resolve=>setTimeout(resolve,next-first+2000));
   const now=Date.now(),bar=latest(now),ctx={now,bar,deadline:bar+2*STEP_MS,fixture:false,paused:[]};
   if(ctx.deadline-now<120000){console.log("DISTRIBUTED_LIVE_SKIP insufficient bucket time");return;}
   const c=client(ctx);
