@@ -136,9 +136,27 @@ test("v3 alternate decoder preserves exact fields, rejects damaged frames and re
  const {a,b}=observedChurn(12014,85);
  const f=makeFrame({mode:"live",revision:2,previous:a,next:b});
  assert.deepEqual(applyFrame(f,a),b);
+ assert.equal(f.packed.subarray(0,4).toString(),"RBD3","compact alternate must be exercised");
  const bad={...f,packed:Buffer.from(f.packed)};bad.packed[bad.packed.length-1]^=1;
  assert.throws(()=>applyFrame(bad,a),/digest or cap/);
  assert.throws(()=>applyFrame({...f,result_digest:"0".repeat(64)},a),/result digest/);
  const small=fixture(6,0,"live"),next=fixture(6,1,"live");
  assert.deepEqual(applyFrame(makeFrame({mode:"live",revision:2,previous:small,next}),small),next);
+});
+
+test("stress all 147 observed cold reads as successful windows, exact or fail closed",async()=>{
+ const {a,b,oldSize}=observedChurn(49224558,147);
+ let writes=0,frame;
+ const t=performance.now();
+ try {
+  await appendCheckpoint({append:async f=>{writes++;frame=f;return 2}},"live",{revision:1,raw:a},b);
+ } catch(e) {
+  assert.match(e.message,/frame exceeds budget/);assert.equal(writes,0);
+  assert.ok(e.packedBytes>DELTA_MAX);
+  console.log("COLD_MAX_STRESS "+JSON.stringify({cold_success:147,prior_codec_bytes:oldSize,corrected_bytes:e.packedBytes,refused:true,synthetic:true}));
+  return;
+ }
+ assert.equal(writes,1);assert.deepEqual(applyFrame(frame,a),b);
+ assert.ok(frame.packed.length<=DELTA_MAX);
+ console.log("COLD_MAX_STRESS "+JSON.stringify({cold_success:147,prior_codec_bytes:oldSize,corrected_bytes:frame.packed.length,codec:frame.packed.subarray(0,4).toString(),encode_ms:Math.round(performance.now()-t),refused:false,synthetic:true}));
 });
