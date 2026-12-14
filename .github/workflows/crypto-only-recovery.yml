@@ -1,0 +1,25 @@
+name: Crypto-only targeted recovery (one shot)
+on:
+  push:
+    branches: [feat/distributed-5m-orchestration-20261214]
+    paths: ['.github/workflows/crypto-only-recovery.yml']
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-distributed-validation
+  cancel-in-progress: false
+jobs:
+  recovery:
+    if: github.run_attempt == 1 && github.event.head_commit.message == 'Authorize crypto-only missing market recovery once'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test cloudflare/six-exchange-scanner/test/crypto-scope.test.mjs cloudflare/six-exchange-scanner/test/venues.test.mjs
+      - run: node cloudflare/six-exchange-scanner/scripts/crypto-only-recovery.mjs
