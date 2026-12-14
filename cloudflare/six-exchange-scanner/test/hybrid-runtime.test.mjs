@@ -83,3 +83,20 @@ test("capacity lower bound exposes impossible REST-only full-universe scan",asyn
   assert.equal(restAlarmLowerBound(4283),108);
   assert.equal(restAlarmLowerBound(4283)*288,31104);
 });
+test("warm whole-universe scoring batches are independent of unchanged 36 REST slots",async()=>{
+  const c=client(),cycle=new HybridShadowCycle(c,now,DEFAULT_PARAMS,new Set(),()=>now);
+  cycle.phase="candles";
+  cycle.markets=Array.from({length:600},(_,i)=>market("OKX","M"+i));
+  c.hasCurrentCandles=m=>Number(m.native.slice(1))<550;
+  c.readCandles=async m=>{
+    if(!c.hasCurrentCandles(m))c.calls.push(["cold",m.native]);
+    return bars(false);
+  };
+  await cycle.advance();
+  assert.equal(cycle.cursor,512);assert.equal(c.calls.length,0);
+  await cycle.advance();
+  assert.equal(cycle.cursor,586);assert.equal(c.calls.length,36);
+  await cycle.advance();
+  assert.equal(cycle.cursor,600);assert.equal(c.calls.length,50);
+  assert.equal(cycle.summary().venues.OKX.stage1_scanned,600);
+});

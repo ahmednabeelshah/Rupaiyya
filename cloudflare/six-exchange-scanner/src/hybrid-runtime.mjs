@@ -8,6 +8,10 @@ import { mapPool } from "./venues.mjs";
 // simultaneous outbound connections. Reserve at least ten calls for controls.
 export const HYBRID_BATCH_REQUESTS = 40;
 const CANDLE_BATCH = 36;
+// Cache-only work needs no external requests. Bound it independently from
+// the unchanged REST allowance; stop early at the existing bucket deadline.
+// This cap is a research limit, not a claim about measured Workers CPU.
+const CACHE_SCAN_BATCH = 512;
 // A five-minute service must reserve room for discovery, acquisition, scoring and direction.
 // 13 is the conservative per-cycle allowance: 13 * 288 = 3744, leaving 256 for recovery.
 export const SUSTAINABLE_ALARMS_PER_CYCLE = Math.floor(4000 / 288);
@@ -75,7 +79,18 @@ export class HybridShadowCycle {
       const complete=await this.client.prefetchClosed(this.markets,this.now);
       if(complete!==false)this.phase="candles";
     } else if (this.phase === "candles") {
-      const batch = this.markets.slice(this.cursor, this.cursor + CANDLE_BATCH);
+      // A fixed 36-market slice used to spend an alarm even on fully warm
+      // windows. Keep at most 36 REST-eligible markets per alarm, while
+      // processing a bounded cache-only prefix without extra subrequests.
+      const batch=[];
+      let cold=0;
+      for(let i=this.cursor;i<this.markets.length&&batch.length<CACHE_SCAN_BATCH&&this.clock()<this.deadline;i++){
+        const market=this.markets[i];
+        const warm=this.client.hasCurrentCandles?.(market,this.now)===true;
+        if(!warm&&cold>=CANDLE_BATCH)break;
+        if(!warm)cold++;
+        batch.push(market);
+      }
       await mapPool(batch, CONCURRENCY, async market => {
         const s = this.stats[market.exchange];
         if (this.clock() >= this.deadline) { s.stage1_missing++; return; }

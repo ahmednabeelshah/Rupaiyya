@@ -1,0 +1,200 @@
+{
+  "target_open_ms": 1797217500000,
+  "active_wall_ms": 10518,
+  "wait_ms": 82232,
+  "cpu_ms": 223.875,
+  "peak_rss_mib": 78.25390625,
+  "results": [
+    {
+      "exchange": "OKX",
+      "comparisons": [
+        {
+          "native": "ETH-USDT-SWAP",
+          "candle": {
+            "open_ms": 1797217500000,
+            "open": 1477.41,
+            "high": 1477.42,
+            "low": 1474.28,
+            "close": 1476.75,
+            "volume": 94599.43,
+            "base_volume": 9459.943,
+            "quote_volume": 13962242.19183
+          },
+          "directional": null,
+          "reconciles": false,
+          "observations": [
+            {
+              "after_close_ms": 1336,
+              "available": false
+            },
+            {
+              "after_close_ms": 10208,
+              "available": true
+            }
+          ],
+          "directional_failure": {
+            "native": "ETH-USDT-SWAP",
+            "open_ms": 1797217500000,
+            "reason": "okx_invalid_trade_page",
+            "pages": 1
+          },
+          "elapsed_after_close_ms": 10651
+        },
+        {
+          "native": "AAVE-USDT-SWAP",
+          "candle": {
+            "open_ms": 1797217500000,
+            "open": 90.98,
+            "high": 91.15,
+            "low": 90.88,
+            "close": 91.14,
+            "volume": 5008.2,
+            "base_volume": 500.82,
+            "quote_volume": 45576.2192
+          },
+          "directional": null,
+          "reconciles": false,
+          "observations": [
+            {
+              "after_close_ms": 10845,
+              "available": true
+            }
+          ],
+          "directional_failure": {
+            "native": "AAVE-USDT-SWAP",
+            "open_ms": 1797217500000,
+            "reason": "okx_incomplete_trade_window",
+            "pages": 2,
+            "min_ts": 1797217548274,
+            "max_ts": 1797217808470,
+            "trade_count": 553,
+            "trade_volume": 3775.1000000000013,
+            "candle_volume": 5008.2
+          },
+          "elapsed_after_close_ms": 11541
+        }
+      ],
+      "http": {
+        "stage1_requests": 3,
+        "stage2_requests": 5,
+        "quote_requests": 0,
+        "proxy_requests": 0,
+        "bytes": 154116,
+        "content_length_bytes": 0,
+        "content_length_unknown": 8,
+        "rate_limits": 0,
+        "errors": 0,
+        "cache_hits": 0,
+        "stream_connections": 0,
+        "stream_frames": 0,
+        "stream_bytes": 0,
+        "stream_hits": 0,
+        "stream_seeded": 0,
+        "stream_groups_planned": 0,
+        "stream_groups_attempted": 0,
+        "directional_failure": {
+          "native": "AAVE-USDT-SWAP",
+          "open_ms": 1797217500000,
+          "reason": "okx_incomplete_trade_window",
+          "pages": 2,
+          "min_ts": 1797217548274,
+          "max_ts": 1797217808470,
+          "trade_count": 553,
+          "trade_volume": 3775.1000000000013,
+          "candle_volume": 5008.2
+        },
+        "incremental_reads": 0,
+        "cold_reads": 3,
+        "elapsed_ms": 1729.7840160000342,
+        "discovery_status": null,
+        "discovery_source": null
+      }
+    },
+    {
+      "exchange": "GATE",
+      "comparisons": [
+        {
+          "native": "ETH_USDT",
+          "candle": {
+            "open_ms": 1797217500000,
+            "open": 1477.35,
+            "high": 1477.56,
+            "low": 1474.46,
+            "close": 1476.91,
+            "volume": 819653.2,
+            "quote_volume": 12097401.49229
+          },
+          "directional": {
+            "open_ms": 1797217500000,
+            "buy_volume": 350926.8999999978,
+            "sell_volume": 468726.29999999364,
+            "trade_count": 4610,
+            "source": "gate_bounded_time_range_trades"
+          },
+          "reconciles": true,
+          "observations": [
+            {
+              "after_close_ms": 1763,
+              "available": true
+            }
+          ],
+          "directional_failure": null,
+          "elapsed_after_close_ms": 5702
+        },
+        {
+          "native": "AAVE_USDT",
+          "candle": {
+            "open_ms": 1797217500000,
+            "open": 90.93,
+            "high": 91.17,
+            "low": 90.9,
+            "close": 91.09,
+            "volume": 98012,
+            "quote_volume": 89217.2437
+          },
+          "directional": {
+            "open_ms": 1797217500000,
+            "buy_volume": 3112,
+            "sell_volume": 94900,
+            "trade_count": 80,
+            "source": "gate_bounded_time_range_trades"
+          },
+          "reconciles": true,
+          "observations": [
+            {
+              "after_close_ms": 5860,
+              "available": true
+            }
+          ],
+          "directional_failure": null,
+          "elapsed_after_close_ms": 6025
+        }
+      ],
+      "http": {
+        "stage1_requests": 2,
+        "stage2_requests": 14,
+        "quote_requests": 0,
+        "proxy_requests": 0,
+        "bytes": 1781721,
+        "content_length_bytes": 1781721,
+        "content_length_unknown": 0,
+        "rate_limits": 0,
+        "errors": 0,
+        "cache_hits": 0,
+        "stream_connections": 0,
+        "stream_frames": 0,
+        "stream_bytes": 0,
+        "stream_hits": 0,
+        "stream_seeded": 0,
+        "stream_groups_planned": 0,
+        "stream_groups_attempted": 0,
+        "directional_failure": null,
+        "incremental_reads": 0,
+        "cold_reads": 2,
+        "elapsed_ms": 4950.994079000011,
+        "discovery_status": null,
+        "discovery_source": null
+      }
+    }
+  ]
+}

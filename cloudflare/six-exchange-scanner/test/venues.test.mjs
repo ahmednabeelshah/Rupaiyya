@@ -220,3 +220,17 @@ test("OKX pages older history by exclusive tradeId within four-slot reserve",asy
   assert.equal(d.source,"okx_paginated_trades_exact");assert.equal(d.buy_volume,499);assert.equal(d.sell_volume,1);
   assert.equal(calls.length,3);assert.equal(c.requestsRemaining(),1);
 });
+
+test("OKX exact page normalization accepts unordered valid rows and rejects canonical duplicate ids",async()=>{
+  const open=100*STEP_MS,market={exchange:"OKX",native:"ETH-USDT-SWAP"};
+  const row=(id,ts,sz,side)=>({instId:market.native,tradeId:id,ts:String(ts),sz:String(sz),side});
+  for(const duplicate of [false,true]){
+    const rows=[row("2",open+1,3,"buy"),row("4",open+STEP_MS,9,"sell"),row(duplicate?"02":"3",open+2,2,"sell"),row("1",open-1,9,"buy")];
+    const c=createHybridVenueClient({candleCache:new Map([["OKX:"+market.native,[{open_ms:open,volume:5}]]]),fetcher:async url=>new Response(JSON.stringify({code:"0",data:url.includes("taker-volume-contract")?[]:rows}))});
+    c.beginBatch(4);
+    const d=await c.readDirectional(market,open);
+    if(duplicate){assert.equal(d,null);assert.equal(c.metrics.OKX.directional_failure.page_error,"duplicate_id");}
+    else {assert.equal(d.buy_volume,3);assert.equal(d.sell_volume,2);}
+    assert.equal(c.requestsRemaining(),2);
+  }
+});

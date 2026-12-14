@@ -617,21 +617,36 @@ export function createHybridVenueClient(options = {}) {
       if (trades?.code !== "0" || !Array.isArray(trades.data) || !trades.data.length || trades.data.length>500) return fail("okx_invalid_trade_response");
       const closeMs=openMs+STEP_MS, seen=new Set();
       let buy=0,sell=0,minTs=Infinity,maxTs=-Infinity,count=0,lastId=null,pages=1;
+      let pageError=null;
       const consume=(rows,limit)=>{
-        if(!Array.isArray(rows)||!rows.length||rows.length>limit)return false;
+        if(!Array.isArray(rows)||!rows.length||rows.length>limit){pageError="invalid_length";return false;}
+        // The API defines an exclusive older tradeId cursor, not a response
+        // array ordering contract. Validate before sorting; keep exact volume,
+        // unique identity, chronological boundaries and cross-page progress.
+        const parsed=[];
         for(const row of rows){
-          const ts=Number(row.ts),size=Number(row.sz),id=row.tradeId;
-          if(row.instId!==market.native || !Number.isSafeInteger(ts) || typeof id!=="string" || !/^\d+$/.test(id) ||
-             !Number.isFinite(size) || size<=0 || !["buy","sell"].includes(row.side) || seen.has(id) ||
-             (lastId!==null && BigInt(id)>=BigInt(lastId)) || ts>minTs)return false;
-          seen.add(id);lastId=id;minTs=Math.min(minTs,ts);maxTs=Math.max(maxTs,ts);
-          if(ts<openMs||ts>=closeMs)continue;
-          if(row.side==="buy")buy+=size;else sell+=size;
+          const ts=Number(row?.ts),size=Number(row?.sz),id=row?.tradeId;
+          if(row?.instId!==market.native){pageError="wrong_instrument";return false;}
+          if(typeof row.ts!=="string"||!/^\d+$/.test(row.ts)||!Number.isSafeInteger(ts)||ts<=0){pageError="invalid_timestamp";return false;}
+          if(typeof id!=="string"||!/^\d{1,40}$/.test(id)){pageError="invalid_id";return false;}
+          if(typeof row.sz!=="string"||!/^\d+(?:\.\d+)?$/.test(row.sz)||!Number.isFinite(size)||size<=0){pageError="invalid_size";return false;}
+          if(!["buy","sell"].includes(row.side)){pageError="invalid_side";return false;}
+          const key=BigInt(id).toString();
+          if(seen.has(key)){pageError="duplicate_id";return false;}
+          seen.add(key);parsed.push({id,key,ts,size,side:row.side});
+        }
+        parsed.sort((a,b)=>BigInt(a.key)>BigInt(b.key)?-1:BigInt(a.key)<BigInt(b.key)?1:0);
+        for(const row of parsed){
+          if(lastId!==null&&BigInt(row.id)>=BigInt(lastId)){pageError="cursor_nonprogress";return false;}
+          if(row.ts>minTs){pageError="timestamp_order";return false;}
+          lastId=row.id;minTs=Math.min(minTs,row.ts);maxTs=Math.max(maxTs,row.ts);
+          if(row.ts<openMs||row.ts>=closeMs)continue;
+          if(row.side==="buy")buy+=row.size;else sell+=row.size;
           count++;
         }
         return true;
       };
-      if(!consume(trades.data,500))return fail("okx_invalid_trade_page",{pages});
+      if(!consume(trades.data,500))return fail("okx_invalid_trade_page",{pages,page_error:pageError});
       // Only use the spare slot when the caller still has the original four-slot reserve.
       // The cursor is exclusive (older trade IDs), so overlap or non-progress fails closed.
       if(minTs>openMs && remainingRequests>=2 && trades.data.length===500){
@@ -639,7 +654,7 @@ export function createHybridVenueClient(options = {}) {
           "https://www.okx.com/api/v5/market/history-trades?"+new URLSearchParams({instId:market.native,type:"1",after:lastId,limit:"100"}),
           {stage:2,maxAttempts:1});
         pages++;
-        if(history?.code!=="0"||!consume(history.data,100))return fail("okx_invalid_trade_page",{pages});
+        if(history?.code!=="0"||!consume(history.data,100))return fail("okx_invalid_trade_page",{pages,page_error:pageError||"history_response"});
       }
       if(minTs>openMs||maxTs<closeMs||Math.abs(buy+sell-cachedBar.volume)>cachedBar.volume*1e-9)return fail("okx_incomplete_trade_window",{pages,min_ts:minTs,max_ts:maxTs,trade_count:count,trade_volume:buy+sell,candle_volume:cachedBar.volume});
       return {open_ms:openMs,buy_volume:buy,sell_volume:sell,trade_count:count,source:pages===1?"okx_recent_trades_exact":"okx_paginated_trades_exact"};
@@ -811,6 +826,11 @@ export function createHybridVenueClient(options = {}) {
     candleCache,
     discover,
     readCandles,
+    hasCurrentCandles(market,nowMs){
+      const latest=Math.floor(nowMs/STEP_MS)*STEP_MS-STEP_MS;
+      const prior=candleCache.get(market.exchange+":"+market.native);
+      return !blockedVenues.has(market.exchange)&&Array.isArray(prior)&&prior.length===24&&prior.at(-1)?.open_ms===latest&&!!mergeRollingCandles([],prior,latest);
+    },
     prefetchClosed,
     hasStreamSource: Boolean(options.streamCollector&&verifiedStreamMarkets.size),
     readDirectional,
