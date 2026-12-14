@@ -288,7 +288,7 @@ export function signalPayload(candidate, entry, nowMs, params=DEFAULT_PARAMS) {
 }
 
 export const WS = Object.freeze({
-  BINANCE:"wss://fstream.binance.com/ws",
+  BINANCE:"wss://fstream.binance.com/market/ws",
   BITGET:"wss://ws.bitget.com/v2/ws/public",
   GATE:"wss://fx-ws.gateio.ws/v4/ws/usdt",
   KUCOIN:"wss://ws-api-futures.kucoin.com/",

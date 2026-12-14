@@ -1,0 +1,35 @@
+name: Binance candle reconstruction research
+on:
+  push:
+    branches: [feat/distributed-5m-orchestration-20261214]
+    paths: ['.github/workflows/binance-candle-reconstruction.yml','cloudflare/six-exchange-scanner/scripts/binance-price-reconstruction.py','cloudflare/six-exchange-scanner/test/binance-market-route.test.mjs']
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-distributed-validation
+  cancel-in-progress: false
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test cloudflare/six-exchange-scanner/test/*.test.mjs
+      - run: python3 cloudflare/six-exchange-scanner/scripts/binance-price-reconstruction.py
+  historical-archive:
+    if: github.run_attempt == 1 && github.event.head_commit.message == 'Authorize bounded Binance public archive reconstruction once'
+    needs: regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - run: python3 cloudflare/six-exchange-scanner/scripts/binance-price-reconstruction.py --archive
