@@ -59,8 +59,11 @@ export class HybridShadowCycle {
       for (let i = 0; i < Math.max(0, ...lists.map(x => x.length)); i++) {
         for (const list of lists) if (list[i]) this.markets.push(list[i]);
       }
-      this.phase = "candles";
+      this.phase = this.client.hasStreamSource ? "stream_prefetch" : "candles";
       if (!this.markets.length) { this.reason = "no_eligible_markets"; this.phase = "done"; }
+    } else if (this.phase === "stream_prefetch") {
+      await this.client.prefetchClosed(this.markets,this.now);
+      this.phase="candles";
     } else if (this.phase === "candles") {
       const batch = this.markets.slice(this.cursor, this.cursor + CANDLE_BATCH);
       await mapPool(batch, CONCURRENCY, async market => {

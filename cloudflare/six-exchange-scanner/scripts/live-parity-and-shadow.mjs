@@ -199,7 +199,7 @@ async function runParityProbe(session = null) {
           }
         }
         if (last) {
-          const dir = ex === "OKX" ? entry.okx_units?.["2"] : entry.directional;
+          const dir = ex === "OKX" ? entry.okx_units?.["1"] : entry.directional;
           const buy = dir?.buy_volume ?? dir?.buy;
           const sell = dir?.sell_volume ?? dir?.sell;
           entry.directional_reconciles = Number.isFinite(buy) && Number.isFinite(sell) && buy >= 0 && sell >= 0 &&

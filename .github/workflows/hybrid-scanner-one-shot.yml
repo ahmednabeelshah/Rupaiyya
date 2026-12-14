@@ -10,7 +10,7 @@ jobs:
   live:
     if: github.event.pull_request.number == 25 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/cloudflare-do-six-exchange-scanner-20261213'
     runs-on: ubuntu-latest
-    timeout-minutes: 7
+    timeout-minutes: 8
     defaults:
       run:
         working-directory: cloudflare/six-exchange-scanner
@@ -24,7 +24,7 @@ jobs:
       - name: One-shot commit gate
         id: gate
         run: |
-          if [ "$(git log -1 --format=%s)" = "Execute bounded six-venue parity and shadow once after conflict recovery" ]; then
+          if [ "$(git log -1 --format=%s)" = "Validate closed candle streams and corrected directional adapters once" ]; then
             echo 'execute=true' >> "$GITHUB_OUTPUT"
           else
             echo 'execute=false' >> "$GITHUB_OUTPUT"
@@ -33,6 +33,6 @@ jobs:
       - name: Offline regression gate
         if: steps.gate.outputs.execute == 'true'
         run: npm test
-      - name: Bounded live verification (shared refusal state)
+      - name: Bounded candle stream parity and corrected directional checks
         if: steps.gate.outputs.execute == 'true'
-        run: timeout 275s node scripts/live-parity-and-shadow.mjs --mode=combined --max-requests=4500 --max-wall-ms=250000
+        run: timeout 400s node scripts/live-candle-stream-parity.mjs

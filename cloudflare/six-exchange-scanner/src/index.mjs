@@ -7,6 +7,7 @@ import { readScannerConfiguration, publishCandidate } from "./supabase.mjs";
 import { createHybridVenueClient } from "./venues.mjs";
 import { HybridShadowCycle } from "./hybrid-runtime.mjs";
 import { HybridCandleCache } from "./hybrid-cache.mjs";
+import { collectClosedCandles } from "./candle-streams.mjs";
 
 const HOSTS = new Set([
   "fstream.binance.com","api.binance.com","ws.bitget.com","api.bitget.com",
@@ -641,6 +642,25 @@ export class ScannerDO {
     }
     this.ctx.storage.sql.exec("INSERT INTO scanner_status(singleton,payload,updated_ms) VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET payload=excluded.payload,updated_ms=excluded.updated_ms",JSON.stringify(this.status()),timeNow());
   }
+  async guardedHybridCandleStream(exchange,markets,openMs){
+    this.rollBudgetDay();
+    const available=Math.min(2000,MESSAGE_STOP_THRESHOLD-this.budget.incoming_messages,
+      EXCHANGE_MESSAGE_STOP-(this.budget.incoming_by_exchange?.[exchange]||0));
+    if(available<1||!this.enabled||this.stopped||this.activeMsToday()+8000>=MAX_ACTIVE_MS_PER_DAY)
+      return {reason:"resource_limit",frames:0,bytes:0,bars:new Map()};
+    // Reserve the whole bounded receive allowance before opening a socket.
+    // A restart charges the reservation conservatively.
+    this.budget.incoming_by_exchange??={};
+    this.budget.incoming_messages+=available;
+    this.budget.incoming_by_exchange[exchange]=(this.budget.incoming_by_exchange[exchange]||0)+available;
+    await this.persistBudget();
+    const result=await collectClosedCandles(exchange,markets,openMs,{durationMs:8000,maxFrames:available,
+      onFrame:()=>this.enabled&&!this.stopped&&this.activeMsToday()<MAX_ACTIVE_MS_PER_DAY});
+    const unused=Math.max(0,available-result.frames);
+    this.budget.incoming_messages-=unused;this.budget.incoming_by_exchange[exchange]-=unused;
+    await this.persistBudget();
+    return result;
+  }
   async hybridAlarm(){
     if(this.hybridBusy) return;
     this.hybridBusy=true;
@@ -650,7 +670,10 @@ export class ScannerDO {
         const config=await readScannerConfiguration(this.env);
         this.supabaseReadAt=timeNow();
         this.pausedSymbols=config.paused;
-        this.hybridCycle=new HybridShadowCycle(createHybridVenueClient({maxAttempts:1,candleCache:this.hybridCache}),timeNow(),
+        const verified=this.env.HYBRID_CANDLE_STREAM_ENABLED==="true"?JSON.parse(this.env.HYBRID_STREAM_VERIFIED_MARKETS||"[]"):[];
+        if(!Array.isArray(verified)||verified.some(x=>typeof x!=="string"))throw Error("Invalid verified candle stream allowlist");
+        this.hybridCycle=new HybridShadowCycle(createHybridVenueClient({maxAttempts:1,candleCache:this.hybridCache,
+          verifiedStreamMarkets:verified,streamCollector:verified.length?(...args)=>this.guardedHybridCandleStream(...args):null}),timeNow(),
           validateParams({...DEFAULT_PARAMS,...config.params}),config.paused);
       }
       if(!this.enabled||this.stopped) return;

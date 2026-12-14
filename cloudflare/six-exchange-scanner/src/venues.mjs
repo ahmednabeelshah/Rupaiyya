@@ -1,4 +1,5 @@
 import { EXCHANGES, STEP_MS, discoverMarkets } from "./core.mjs";
+import { CLOSED_CANDLE_ENDPOINTS } from "./candle-streams.mjs";
 
 export const BINANCE_DIRECT_BASE = "https://fapi.binance.com";
 export const DEFAULT_HEADERS = Object.freeze({
@@ -116,10 +117,17 @@ function normalizeBitgetV3Contracts(raw) {
   };
 }
 
+function gateTradeTime(row) {
+  if(row?.create_time_ms!=null)return Number(row.create_time_ms);
+  if(row?.create_time_us!=null)return Number(row.create_time_us)/1000;
+  return row?.create_time!=null?Number(row.create_time)*1000:NaN;
+}
 export function createHybridVenueClient(options = {}) {
   const fetcher = options.fetcher || fetch;
   const limits = options.limits || VENUE_LIMITS;
   const candleCache = options.candleCache || new Map();
+  const verifiedStreamMarkets = new Set(options.verifiedStreamMarkets || []);
+  const streamedKeys = new Set();
 
   // Access and rate-limit refusals are terminal for this bounded client session.
   const blockedVenues = new Map();
@@ -149,6 +157,11 @@ export function createHybridVenueClient(options = {}) {
         rate_limits: 0,
         errors: 0,
         cache_hits: 0,
+        stream_connections: 0,
+        stream_frames: 0,
+        stream_bytes: 0,
+        stream_hits: 0,
+        stream_seeded: 0,
         incremental_reads: 0,
         cold_reads: 0,
         elapsed_ms: 0,
@@ -279,6 +292,34 @@ export function createHybridVenueClient(options = {}) {
     }
   }
 
+  async function prefetchClosed(markets,nowMs) {
+    if(!options.streamCollector||!verifiedStreamMarkets.size)return;
+    const latest=Math.floor(nowMs/STEP_MS)*STEP_MS-STEP_MS;
+    for(const exchange of EXCHANGES){
+      if(!CLOSED_CANDLE_ENDPOINTS[exchange]||blockedVenues.has(exchange)||remainingRequests<1)continue;
+      const selected=markets.filter(m=>{
+        const key=m.exchange+":"+m.native,prior=candleCache.get(key);
+        return m.exchange===exchange&&verifiedStreamMarkets.has(key)&&
+          Array.isArray(prior)&&prior.length===24&&prior.at(-1).open_ms===latest-STEP_MS&&
+          !!mergeRollingCandles([],prior,latest-STEP_MS);
+      }).slice(0,32);
+      if(!selected.length)continue;
+      remainingRequests--;
+      const stat=metrics[exchange];stat.stream_connections++;
+      const result=await options.streamCollector(exchange,selected,latest);
+      stat.stream_frames+=result.frames||0;stat.stream_bytes+=result.bytes||0;
+      if(["connection_error","subscription_error","subscription_refused","resource_limit"].includes(result.reason)){
+        blockedVenues.set(exchange,new Error(exchange+" candle stream "+result.reason));continue;
+      }
+      for(const market of selected){
+        const key=exchange+":"+market.native,bar=result.bars?.get(market.native);
+        if(!bar||bar.open_ms!==latest)continue;
+        const merged=mergeRollingCandles(candleCache.get(key),[bar],latest);
+        if(merged){candleCache.set(key,merged);streamedKeys.add(key);stat.stream_seeded++;}
+      }
+    }
+  }
+
   async function readCandles(market, nowMs = Date.now()) {
     const latestOpenMs = Math.floor(nowMs / STEP_MS) * STEP_MS - STEP_MS;
     const key = market.exchange + ":" + market.native;
@@ -293,6 +334,7 @@ export function createHybridVenueClient(options = {}) {
 
     if (cached && cached.length === 24 && cached.at(-1).open_ms === latestOpenMs) {
       metrics[market.exchange].cache_hits++;
+      if(streamedKeys.has(key))metrics[market.exchange].stream_hits++;
       return cached;
     }
     const fetchBars = canIncremental ? 4 : 26;
@@ -476,75 +518,45 @@ export function createHybridVenueClient(options = {}) {
     }
 
     if (market.exchange === "GATE") {
-      const fromSec = Math.floor(openMs / 1000);
-      const toSec = Math.floor((openMs + STEP_MS) / 1000);
-      const closeMs = openMs + STEP_MS;
-      const seenIds = new Set();
-      let buyVolume = 0;
-      let sellVolume = 0;
-      let tradeCount = 0;
-      let lastId = null;
-      let completed = false;
-      for (let page = 0; page < MAX_GATE_TRADE_PAGES; page++) {
-        const params = {
-          contract: market.native,
-          from: String(fromSec),
-          to: String(toSec),
-          limit: String(GATE_TRADE_LIMIT),
-        };
-        if (lastId !== null) params.last_id = String(lastId);
-        const rows = await requestJson(
-          "GATE",
-          `https://api.gateio.ws/api/v4/futures/usdt/trades?${new URLSearchParams(params)}`,
-          { stage: 2 },
-        );
-        if (!Array.isArray(rows)) return null;
-        if (!rows.length) {
-          completed = true;
-          break;
+      // Gate deprecated last_id. A saturated time window must be bisected,
+      // not accepted as complete or paginated using the obsolete parameter.
+      const closeMs=openMs+STEP_MS;
+      const pending=[[Math.floor(openMs/1000),Math.floor(closeMs/1000)]];
+      const seen=new Set();
+      let pages=0,buyVolume=0,sellVolume=0,tradeCount=0;
+      while(pending.length){
+        if(++pages>MAX_GATE_TRADE_PAGES)return null;
+        const [from,to]=pending.pop();
+        const params={contract:market.native,from:String(from),to:String(to),limit:String(GATE_TRADE_LIMIT)};
+        const rows=await requestJson("GATE",
+          "https://api.gateio.ws/api/v4/futures/usdt/trades?"+new URLSearchParams(params),{stage:2});
+        if(!Array.isArray(rows))return null;
+        if(rows.length>=GATE_TRADE_LIMIT){
+          if(to-from<=1)return null;
+          const mid=Math.floor((from+to)/2);
+          pending.push([from,mid],[mid,to]);continue;
         }
-        let minId = null;
-        let sawBefore = false;
-        for (const row of rows) {
-          const id = row?.id;
-          if (id === undefined || id === null) return null;
-          const idKey = String(id);
-          if (seenIds.has(idKey)) continue;
-          seenIds.add(idKey);
-          const numId = Number(id);
-          if (Number.isSafeInteger(numId) && (minId === null || numId < minId)) minId = numId;
-          const tsMs = Number(row.create_time_ms ?? Number(row.create_time) * 1000);
-          if (!Number.isFinite(tsMs)) return null;
-          if (tsMs < openMs) {
-            sawBefore = true;
-            continue;
-          }
-          if (tsMs >= closeMs) continue;
-          const signed = Number(row.size);
-          if (!Number.isFinite(signed) || signed === 0) return null;
-          if (signed > 0) buyVolume += signed;
-          else sellVolume += Math.abs(signed);
+        for(const row of rows){
+          const id=row?.id;
+          if(id==null||(typeof id==="number"&&!Number.isSafeInteger(id)))return null;
+          if(row.contract!=null&&row.contract!==market.native)return null;
+          const ts=gateTradeTime(row);
+          if(!Number.isFinite(ts)||ts<from*1000||ts>=(to+1)*1000)return null;
+          if(ts<openMs||ts>=closeMs)continue;
+          const idKey=String(id);if(seen.has(idKey))continue;seen.add(idKey);
+          const signed=Number(row.size);
+          if(!Number.isFinite(signed)||signed===0)return null;
+          if(signed>0)buyVolume+=signed;else sellVolume-=signed;
           tradeCount++;
         }
-        if (rows.length < GATE_TRADE_LIMIT || sawBefore) {
-          completed = true;
-          break;
-        }
-        if (minId === null || (lastId !== null && minId >= lastId)) return null;
-        lastId = minId;
       }
-      if (!completed) return null;
-      return {
-        open_ms: openMs,
-        buy_volume: buyVolume,
-        sell_volume: sellVolume,
-        trade_count: tradeCount,
-        source: "gate_trades_exact",
-      };
+      if(!tradeCount&&cachedBar?.volume>0)return null;
+      return {open_ms:openMs,buy_volume:buyVolume,sell_volume:sellVolume,trade_count:tradeCount,source:"gate_bounded_time_range_trades"};
     }
 
     if (market.exchange === "OKX") {
-      const unit = options.okxFlowUnit ?? "2";
+      // Live run 49199661465: unit 1 matches native contract candle volume on ETH and AAVE; unit 2 is quote currency.
+      const unit = "1";
       const body = await requestJson(
         "OKX",
         `https://www.okx.com/api/v5/rubik/stat/taker-volume-contract?${new URLSearchParams({
@@ -698,13 +710,13 @@ export function createHybridVenueClient(options = {}) {
       return { price: Number(r?.lastPr), ts: Number(r?.ts) };
     }
     if (market.exchange === "GATE") {
-      const rows = await requestJson(
-        "GATE",
-        `https://api.gateio.ws/api/v4/futures/usdt/tickers?${new URLSearchParams({ contract: market.native })}`,
-        { stage: 3 },
-      );
-      const r = Array.isArray(rows) ? rows[0] : null;
-      return { price: Number(r?.last), ts: NaN };
+      // The ticker response does not carry an exchange trade timestamp.
+      // Use the latest genuine trade instead of fabricating quote freshness.
+      const rows=await requestJson("GATE","https://api.gateio.ws/api/v4/futures/usdt/trades?"+
+        new URLSearchParams({contract:market.native,limit:"1"}),{stage:3});
+      const r=Array.isArray(rows)&&rows.length===1?rows[0]:null;
+      if(!r||(r.contract!=null&&r.contract!==market.native))return null;
+      return {price:Number(r.price),ts:gateTradeTime(r)};
     }
     if (market.exchange === "KUCOIN") {
       const b = await requestJson(
@@ -734,6 +746,8 @@ export function createHybridVenueClient(options = {}) {
     candleCache,
     discover,
     readCandles,
+    prefetchClosed,
+    hasStreamSource: Boolean(options.streamCollector&&verifiedStreamMarkets.size),
     readDirectional,
     readQuote,
     requestJson,

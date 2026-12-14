@@ -54,3 +54,40 @@ test("expired wall budget prevents outbound requests",async()=>{
   await assert.rejects(c.discover("OKX"),/wall-time budget exhausted/);
   assert.equal(calls,0);
 });
+
+
+test("OKX directional acquisition uses native contract units verified by live parity",async()=>{
+  const open=100*STEP_MS;
+  const c=createHybridVenueClient({fetcher:async url=>{
+    assert.equal(new URL(url).searchParams.get("unit"),"1");
+    return new Response(JSON.stringify({code:"0",data:[[String(open),"44178.54","36246.25"]]}));
+  }});
+  const d=await c.readDirectional({exchange:"OKX",native:"ETH-USDT-SWAP"},open);
+  assert.equal(d.buy_volume,36246.25);assert.equal(d.sell_volume,44178.54);
+  assert.ok(Math.abs(d.buy_volume+d.sell_volume-80424.79)<1e-8);
+});
+test("Gate uses bounded time-range trades and actual last-trade timestamp",async()=>{
+  const open=100*STEP_MS;
+  const c=createHybridVenueClient({fetcher:async url=>{
+    const p=new URL(url).searchParams;assert.equal(p.has("last_id"),false);
+    return new Response(JSON.stringify(p.get("limit")==="1"?[{price:"100",create_time_ms:open+STEP_MS+1000,contract:"ETH_USDT"}]:[
+      {id:"1",create_time_ms:open+1000,size:"3",contract:"ETH_USDT"},
+      {id:"2",create_time_ms:open+2000,size:"-2",contract:"ETH_USDT"},
+      {id:"3",create_time_ms:open+STEP_MS,size:"8",contract:"ETH_USDT"}]));
+  }});
+  const m={exchange:"GATE",native:"ETH_USDT"};
+  const d=await c.readDirectional(m,open);
+  assert.equal(d.buy_volume,3);assert.equal(d.sell_volume,2);
+  const q=await c.readQuote(m);assert.equal(q.ts,open+STEP_MS+1000);assert.equal(q.price,100);
+});
+test("verified closed stream updates complete warm window without REST request",async()=>{
+  const now=1000*STEP_MS+1000,latest=Math.floor(now/STEP_MS)*STEP_MS-STEP_MS;
+  const prior=Array.from({length:24},(_,i)=>({open_ms:latest-(24-i)*STEP_MS,open:10,high:11,low:9,close:10,volume:5}));
+  const candleCache=new Map([["OKX:ETH-USDT-SWAP",prior]]);
+  const bar={...prior.at(-1),open_ms:latest};
+  const c=createHybridVenueClient({candleCache,verifiedStreamMarkets:["OKX:ETH-USDT-SWAP"],fetcher:async()=>{throw Error("unexpected REST");},streamCollector:async(ex,markets)=>({reason:"complete",frames:5,bytes:300,bars:new Map([[markets[0].native,bar]])})});
+  const m={exchange:"OKX",native:"ETH-USDT-SWAP"};
+  c.beginBatch(40);await c.prefetchClosed([m],now);
+  assert.equal((await c.readCandles(m,now)).at(-1).open_ms,latest);
+  assert.equal(c.metrics.OKX.stream_hits,1);assert.equal(c.metrics.OKX.stage1_requests,0);
+});
