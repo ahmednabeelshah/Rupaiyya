@@ -20,16 +20,32 @@ const results=await Promise.all(Object.entries(symbols).map(async([exchange,name
   // No alternate route after a stream-level refusal or connection error.
   if(["connection_error","subscription_error","subscription_refused","resource_limit"].includes(resource.reason))
     return {exchange,stream:resource,comparisons,skipped_rest:"stream_refused_or_failed"};
-  const c=createHybridVenueClient({maxAttempts:1,deadlineMs:Date.now()+25000});c.beginBatch(48);
+  const c=createHybridVenueClient({maxAttempts:1,deadlineMs:Date.now()+75000});c.beginBatch(48);
   for(const market of markets){
     try{
-      const rest=await c.readCandles(market,close+1);
-      const streamBar=bars.get(market.native),restBar=rest?.at(-1);
-      const match=!!streamBar&&!!restBar&&sameOHLCV(streamBar,restBar);
-      const d=restBar?await c.readDirectional(market,target):null;
+      const streamBar=bars.get(market.native);
+      let restBar=null,d=null,match=false,reconciles=false;
+      const observations=[];
+      // A final WS candle can precede REST confirmation or taker aggregation.
+      // Observe at most three times on OKX, pinned to the same closed bucket;
+      // never retry a refusal, error, or a Gate trade-history traversal.
+      for(const delay of exchange==="OKX"?[0,10000,30000]:[0]){
+        if(c.isVenueBlocked(exchange)||c.requestsRemaining()<3)break;
+        if(Date.now()<close+delay)await new Promise(r=>setTimeout(r,close+delay-Date.now()));
+        if(!restBar){
+          const rest=await c.readCandles(market,close+1);
+          restBar=rest?.at(-1)||null;
+        }
+        match=!!streamBar&&!!restBar&&sameOHLCV(streamBar,restBar);
+        if(restBar&&!reconciles)d=await c.readDirectional(market,target);
+        reconciles=!!d&&!!restBar&&d.open_ms===target&&
+          Math.abs(d.buy_volume+d.sell_volume-restBar.volume)<=restBar.volume*1e-9;
+        observations.push({elapsed_after_close_ms:Date.now()-close,rest_available:!!restBar,match,directional:d,reconciles});
+        if(match&&reconciles)break;
+      }
       const q=await c.readQuote(market);
-      comparisons.push({native:market.native,stream:streamBar||null,rest:restBar||null,match,directional:d,
-        reconciles:!!d&&!!restBar&&Math.abs(d.buy_volume+d.sell_volume-restBar.volume)<=restBar.volume*1e-9,quote:q});
+      comparisons.push({native:market.native,stream:streamBar||null,rest:restBar,match,directional:d,
+        reconciles,quote:q,observations});
     }catch(e){comparisons.push({native:market.native,error:String(e?.message||e),match:false});}
   }
   return {exchange,stream:resource,comparisons,http:c.metrics[exchange]};
