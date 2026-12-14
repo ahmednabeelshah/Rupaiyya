@@ -1,0 +1,91 @@
+name: Autonomous quant research engine
+on:
+  push:
+    branches: [research/autonomous-quant-engine-20261214]
+    paths: ['research/aqre/**','RESEARCH_POLICY.md','.github/workflows/aqre.yml']
+  pull_request:
+    branches: [main]
+    paths: ['research/aqre/**','RESEARCH_POLICY.md','.github/workflows/aqre.yml']
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-aqre
+  cancel-in-progress: false
+jobs:
+  regression:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python -m unittest research.aqre.test_engine research.aqre.test_campaign -v
+  bounded_discovery_probe:
+    if: github.event_name == 'push' && github.run_attempt == 1 && github.event.head_commit.message == 'Implement autonomous quant research engine with bounded discovery probe'
+    needs: regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python -m research.aqre.discover --state "$RUNNER_TEMP/aqre"
+  bootstrap_registry:
+    if: github.event_name == 'push' && github.run_attempt == 1 && github.event.head_commit.message == 'Persist autonomous research registry with campaign validation'
+    needs: regression
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: code
+      - uses: actions/checkout@v4
+        with:
+          ref: research/aqre-state
+          path: state
+      - name: Record one bounded metadata receipt
+        working-directory: code
+        run: python -m research.aqre.discover --state ../state/discovery
+      - name: Persist registry without force
+        working-directory: state
+        run: |
+          git config user.name 'rupaiyya-aqre'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add discovery
+          git diff --cached --quiet && exit 0
+          git commit -m "AQRE initial research registry"
+          git push origin HEAD:refs/heads/research/aqre-state
+  scheduled_metadata:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.RUPAIYYA_AQRE_FREE_DISCOVERY_ENABLED == 'true'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: code
+      - uses: actions/checkout@v4
+        with:
+          ref: research/aqre-state
+          path: state
+      - name: Bounded metadata discovery and immutable daily evidence
+        working-directory: code
+        run: python -m research.aqre.discover --state ../state/discovery
+      - name: Publish state using normal non-force git push
+        working-directory: state
+        run: |
+          git config user.name 'rupaiyya-aqre'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add discovery
+          git diff --cached --quiet && exit 0
+          git commit -m "AQRE daily metadata receipt"
+          git push origin HEAD:refs/heads/research/aqre-state
