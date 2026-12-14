@@ -1,0 +1,38 @@
+name: Phase-aware native candle expansion
+on:
+  push:
+    branches: [feat/distributed-5m-orchestration-20261214]
+    paths: ['.github/workflows/native-stream-phase.yml','cloudflare/six-exchange-scanner/scripts/native-stream-phase.mjs','cloudflare/six-exchange-scanner/src/stream-phase-plan.mjs','cloudflare/six-exchange-scanner/test/stream-phase-plan.test.mjs']
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-distributed-validation
+  cancel-in-progress: false
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test cloudflare/six-exchange-scanner/test/stream-phase-plan.test.mjs cloudflare/six-exchange-scanner/test/stream-scale-plan.test.mjs cloudflare/six-exchange-scanner/test/stream-parity-diagnostics.test.mjs cloudflare/six-exchange-scanner/test/candle-streams.test.mjs
+      - run: node --check cloudflare/six-exchange-scanner/scripts/native-stream-phase.mjs
+  research:
+    if: github.run_attempt == 1 && github.event.head_commit.message == 'Authorize one phase-aware native candle expansion'
+    needs: regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node cloudflare/six-exchange-scanner/scripts/native-stream-phase.mjs
