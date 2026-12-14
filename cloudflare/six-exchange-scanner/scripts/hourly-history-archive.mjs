@@ -82,8 +82,8 @@ export function restoreHistory({latestOpenMs,archives,currentRows=[]}){
 export function projectBudget({days=31,hourBytes=HOURLY_MAX,deltaBytes=131072,otherBlobStorage,otherBlobTransfer,otherBlobAdvanced,otherBlobSimple,otherSupabaseEgress,otherDatabaseBytes,liveDbReserve,fullRestores=4,warmCursor=false,hobbyEligible=false,quotaVerified=false,writerAuthorized=false}={}){
  const ns=[days,hourBytes,deltaBytes,otherBlobStorage,otherBlobTransfer,otherBlobAdvanced,otherBlobSimple,otherSupabaseEgress,otherDatabaseBytes,liveDbReserve,fullRestores];
  check(ns.every(integer)&&days>=1&&days<=31&&hourBytes>0&&hourBytes<=HOURLY_MAX&&deltaBytes>0&&deltaBytes<=131072,"missing or invalid quota inputs");
- const hours=days*24,cycles=hours*12;
- const projected={blobStorage:otherBlobStorage+41*hourBytes,blobTransfer:otherBlobTransfer+(hours+41*fullRestores)*hourBytes,blobAdvanced:otherBlobAdvanced+2*hours+41,blobSimple:otherBlobSimple+hours+41*fullRestores,supabaseEgress:otherSupabaseEgress+Math.ceil(cycles*deltaBytes*1.65),database:otherDatabaseBytes+liveDbReserve,coldBlobTransfer:otherBlobTransfer+cycles*41*hourBytes};
+ const hours=days*24,cycles=hours*12,snapshots=Math.ceil(cycles/48),snapshotBytes=2*1024*1024;
+ const projected={blobStorage:otherBlobStorage+41*hourBytes,blobTransfer:otherBlobTransfer+(hours+41*fullRestores)*hourBytes,blobAdvanced:otherBlobAdvanced+2*hours+41,blobSimple:otherBlobSimple+hours+41*fullRestores,supabaseEgress:otherSupabaseEgress+Math.ceil((snapshots*snapshotBytes+(cycles-snapshots)*deltaBytes+fullRestores*(snapshotBytes+47*deltaBytes))*1.65),database:otherDatabaseBytes+liveDbReserve,coldBlobTransfer:otherBlobTransfer+cycles*41*hourBytes};
  const limits={blobStorage:1e9,blobTransfer:10e9,blobAdvanced:2000,blobSimple:10000,supabaseEgress:5e9,database:5e8};
  const fits=Object.keys(limits).every(k=>projected[k]<=limits[k]*0.8);
  return {projected,limits,fits,admitted:fits&&warmCursor===true&&hobbyEligible===true&&quotaVerified===true&&writerAuthorized===true,production:false};
