@@ -9,7 +9,7 @@ const boundary=(Math.floor(start/STEP)+1)*STEP;
 const fullFits=boundary-start<=55000 && boundary-start>=4000;
 const deadline=start+390000;
 const results={};
-async function collect({url,subs,until,handle,maxFrames=4000,allowBinaryJSON=false}){
+async function collect({url,subs,until,handle,maxFrames=4000,allowBinaryJSON=false,binaryDecoder=null}){
  let ws,done=false,timer,frames=0,bytes=0,reason="deadline",connected=false;
  const begin=Date.now();
  return new Promise(resolve=>{
@@ -22,6 +22,11 @@ async function collect({url,subs,until,handle,maxFrames=4000,allowBinaryJSON=fal
     frames++;bytes+=typeof e.data==="string"?Buffer.byteLength(e.data):e.data?.size??e.data?.byteLength??0;
     if(frames>=maxFrames||bytes>=8*1024*1024){finish("resource_limit");return;}
     let payload=e.data;
+    if(typeof payload!=="string"&&binaryDecoder){
+      try{const x=binaryDecoder(payload);if(x&&handle(x))finish("complete");}
+      catch{finish("invalid_protobuf");}
+      return;
+    }
     // KuCoin documented JSON market data was previously sent in binary frames.
     // Accept only strict UTF-8 JSON; never guess compression or protobuf formats.
     if(typeof payload!=="string"){
@@ -104,6 +109,55 @@ async function bitget(){
  const rest=await closedBar("BITGET",native,target);
  return {resource,candidate,rest,next,invalid,match:next&&!invalid&&sameOHLCV(candidate,rest)};
 }
-await Promise.all([bitget().then(x=>results.BITGET=x).catch(e=>results.BITGET={error:String(e)}),kucoin().then(x=>results.KUCOIN=x).catch(e=>results.KUCOIN={error:String(e)}),okx().then(x=>results.OKX=x).catch(e=>results.OKX={error:String(e)})]);
+// Wire field mapping pinned to MEXC's official futures schema commit
+// 033825833318b4bc3add4481997e9f76005c6483: ContractWrapper, WsKLine,
+// QuotationEnums. Narrow bounded decoder; unknown wire types fail closed.
+function fields(bytes){
+ if(!(bytes instanceof Uint8Array)||bytes.length>8*1024*1024)throw Error("invalid buffer");
+ let p=0;const out=new Map();
+ const varint=()=>{let n=0n;for(let i=0;i<10;i++){if(p>=bytes.length)throw Error("truncated varint");const b=bytes[p++];if(i===9&&b>1)throw Error("overflow");n|=BigInt(b&127)<<BigInt(7*i);if(!(b&128))return n;}throw Error("overflow");};
+ while(p<bytes.length){
+   const tag=varint(),id=Number(tag>>3n),wire=Number(tag&7n);
+   if(id<1||id>536870911||out.has(id))throw Error("invalid or duplicate field");
+   let v;
+   if(wire===0)v=varint();
+   else if(wire===2){const n=varint();if(n>BigInt(bytes.length-p))throw Error("truncated bytes");v=bytes.subarray(p,p+Number(n));p+=Number(n);}
+   else throw Error("unsupported wire");
+   out.set(id,v);
+   if(out.size>32)throw Error("too many fields");
+ }
+ return out;
+}
+const utf=v=>{if(!(v instanceof Uint8Array))throw Error("expected string");return new TextDecoder("utf-8",{fatal:true}).decode(v);};
+function mexcFrame(buffer){
+ if(!(buffer instanceof ArrayBuffer))throw Error("expected binary");
+ const w=fields(new Uint8Array(buffer));
+ if(utf(w.get(2))!=="push.kline")return null;
+ if([...w.keys()].some(id=>![1,2,3,2101].includes(id)))throw Error("unexpected wrapper");
+ const d=fields(w.get(2101)),native=utf(w.get(1));
+ if(native!==utf(d.get(1))||d.get(2)!==3n||typeof d.get(3)!=="bigint")throw Error("wrong native or interval");
+ const time=d.get(3)*1000n;
+ if(time>BigInt(Number.MAX_SAFE_INTEGER))throw Error("invalid time");
+ const values=[4,6,7,5,9].map(id=>utf(d.get(id)));
+ if(!values.every(v=>/^(0|[1-9]\d*)(\.\d+)?$/.test(v)&&Number.isFinite(Number(v))&&Number(v)>0))throw Error("invalid values");
+ const [open,high,low,close,volume]=values.map(Number),open_ms=Number(time);
+ if(open_ms%STEP||low>Math.min(open,close)||high<Math.max(open,close))throw Error("invalid candle");
+ return {native,open_ms,open,high,low,close,volume};
+}
+async function mexc(){
+ const native="ETH_USDT",target=boundary-STEP;
+ await sleep(boundary-12000-Date.now());
+ let candidate=null,next=false;
+ const resource=await collect({url:"wss://contract.mexc.com/edge?Trans-Protocol=Protobuf",subs:[{method:"sub.kline",param:{symbol:native,interval:"Min5"},gzip:false}],until:boundary+10000,maxFrames:2000,binaryDecoder:mexcFrame,handle:x=>{
+   if(x.native!==native)return false;
+   if(x.open_ms===boundary)next=true;
+   else if(x.open_ms===target)candidate={open_ms:x.open_ms,open:x.open,high:x.high,low:x.low,close:x.close,volume:x.volume};
+   return false;
+ }});
+ if(resource.reason!=="deadline")return {resource,match:false};
+ const rest=await closedBar("MEXC",native,target);
+ return {resource,candidate,rest,next,match:next&&sameOHLCV(candidate,rest)};
+}
+await Promise.all([mexc().then(x=>results.MEXC=x).catch(e=>results.MEXC={error:String(e)}),bitget().then(x=>results.BITGET=x).catch(e=>results.BITGET={error:String(e)}),kucoin().then(x=>results.KUCOIN=x).catch(e=>results.KUCOIN={error:String(e)}),okx().then(x=>results.OKX=x).catch(e=>results.OKX={error:String(e)})]);
 const used=process.cpuUsage(cpu);
 console.log("NATIVE_ACQUISITION_REPORT "+JSON.stringify({results,wall_ms:Date.now()-start,cpu_ms:(used.user+used.system)/1000,peak_rss_mib:process.resourceUsage().maxRSS/1024,http:client.metrics}));
