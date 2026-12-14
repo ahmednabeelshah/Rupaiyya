@@ -18,6 +18,9 @@ export function postgresJournal({mode,access,env=process.env,execute=execFileSyn
  }
  const wrap=expression=>"select json_build_object('current_user',current_user,'session_user',session_user,'data',"+expression+");";
  return {
+  async head(){
+   return q(wrap("(select row_to_json(x) from (select revision,bar,result_digest from scanner_checkpoint_v1.journal where mode="+str(mode)+" order by revision desc limit 1) x)"));
+  },
   async read(m,since){
    assert(access==="read"&&m===mode,"reader scope");
    const rows=q(wrap("(select coalesce(json_agg(x order by revision),'[]'::json) from (select mode,revision,bar,kind,base_digest,result_digest,packed_digest,replace(encode(packed,'base64'),chr(10),'') as packed from scanner_checkpoint_v1.journal where mode="+str(mode)+" and revision>"+num(since)+" order by revision limit "+(SEGMENT+1)+") x)"));

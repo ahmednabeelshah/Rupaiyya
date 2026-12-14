@@ -1,0 +1,33 @@
+// Explicit one-shot acceptance CLI. Never schedules work or publishes.
+import {readFileSync,statSync,writeFileSync} from "node:fs";
+import {createHash} from "node:crypto";
+import {postgresJournal,appendCheckpoint,syncCheckpoint} from "./postgres-journal.mjs";
+import {RAW_MAX,STEP} from "./incremental-checkpoint.mjs";
+const assert=(x,m)=>{if(!x)throw Error(m)};
+const hash=b=>createHash("sha256").update(b).digest("hex");
+const load=p=>{assert(p&&statSync(p).size<=RAW_MAX,"checkpoint path/size");return readFileSync(p)};
+function metadata(raw){const p=JSON.parse(raw.toString("utf8")).payload;return {bar:p.bar,windows:p.rows.length,digest:hash(raw)}}
+try{
+ const [op,...args]=process.argv.slice(2),mode="live";
+ const access=["reader-preflight","recover"].includes(op)?"read":"write";
+ const store=postgresJournal({mode,access});
+ let out;
+ if(op==="writer-preflight"||op==="reader-preflight"){
+  assert(await store.head()===null,"journal already exists");out={status:"empty"};
+ }else if(op==="seed"||op==="advance"){
+  const raw=load(args[0]),m=metadata(raw);
+  assert(m.bar===Math.floor(Date.now()/STEP)*STEP-STEP,"not latest closed bucket");
+  const previous=op==="advance"?{revision:1,raw:load(args[1])}:null;
+  const saved=await appendCheckpoint(store,mode,previous,raw);
+  assert(saved.revision===(op==="seed"?1:2)&&saved.kind===(op==="seed"?"snapshot":"delta"),"unexpected append");
+  out={status:"persisted",revision:saved.revision,kind:saved.kind,packed_bytes:saved.packedBytes,...m};
+ }else if(op==="recover"){
+  const [revision,bar,path]=args;
+  const value=await syncCheckpoint(store,mode);
+  assert(value&&value.revision===Number(revision),"unexpected revision");
+  const m=metadata(value.raw);assert(m.bar===Number(bar),"unexpected bucket");
+  writeFileSync(path,value.raw,{mode:0o600,flag:"wx",flush:true});
+  out={status:"recovered",revision:value.revision,transferred_bytes:value.transferred,...m};
+ }else throw Error("invalid operation");
+ console.log(JSON.stringify({...out,publish_enabled:false}));
+}catch{console.error("private journal operation refused");process.exitCode=1}
