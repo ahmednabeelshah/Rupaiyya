@@ -535,7 +535,8 @@ export function createHybridVenueClient(options = {}) {
         const [from,to]=pending.pop();
         const params={contract:market.native,from:String(from),to:String(to),limit:String(GATE_TRADE_LIMIT)};
         const rows=await requestJson("GATE",
-          "https://api.gateio.ws/api/v4/futures/usdt/trades?"+new URLSearchParams(params),{stage:2});
+          "https://api.gateio.ws/api/v4/futures/usdt/trades?"+new URLSearchParams(params),
+          {stage:2,maxAttempts:1,headers:{...DEFAULT_HEADERS,timeUnit:"microsecond"}});
         if(!Array.isArray(rows))return null;
         if(rows.length>=GATE_TRADE_LIMIT){
           if(to-from<=1)return null;
@@ -570,20 +571,37 @@ export function createHybridVenueClient(options = {}) {
           period: "5m",
           unit: String(unit),
         })}`,
-        { stage: 2 },
+        { stage: 2, maxAttempts: 1 },
       );
-      if (body?.code !== "0" || !Array.isArray(body.data)) return null;
-      const match = body.data.find((r) => Array.isArray(r) && Number(r[0]) === openMs);
-      if (!match) return null;
-      const sellVolume = Number(match[1]);
-      const buyVolume = Number(match[2]);
-      if (!Number.isFinite(buyVolume) || !Number.isFinite(sellVolume) || buyVolume < 0 || sellVolume < 0) return null;
-      return {
-        open_ms: openMs,
-        buy_volume: buyVolume,
-        sell_volume: sellVolume,
-        source: `okx_taker_volume_unit_${unit}`,
-      };
+      const match = body?.code === "0" && Array.isArray(body.data)
+        ? body.data.find((r) => Array.isArray(r) && Number(r[0]) === openMs) : null;
+      const sellVolume = match ? Number(match[1]) : NaN;
+      const buyVolume = match ? Number(match[2]) : NaN;
+      const valid = Number.isFinite(buyVolume) && Number.isFinite(sellVolume) && buyVolume >= 0 && sellVolume >= 0;
+      const aggregate = valid ? {open_ms:openMs,buy_volume:buyVolume,sell_volume:sellVolume,
+        source:"okx_taker_volume_unit_1"} : null;
+      if (!cachedBar || (aggregate && Math.abs(buyVolume+sellVolume-cachedBar.volume)<=cachedBar.volume*1e-9)) return aggregate;
+      // Run 49200896215: statistics remained short of the final candle after +30s.
+      // Two single-attempt directional requests plus two quote attempts fit the
+      // existing four-slot reserve; never synthesize a missing side.
+      if (remainingRequests < 1) return null;
+      const trades = await requestJson("OKX",
+        "https://www.okx.com/api/v5/market/trades?"+new URLSearchParams({instId:market.native,limit:"500"}),
+        {stage:2,maxAttempts:1});
+      if (trades?.code !== "0" || !Array.isArray(trades.data) || !trades.data.length || trades.data.length>500) return null;
+      const closeMs=openMs+STEP_MS, seen=new Set();
+      let buy=0,sell=0,minTs=Infinity,maxTs=-Infinity,count=0;
+      for(const row of trades.data){
+        const ts=Number(row.ts),size=Number(row.sz),id=row.tradeId;
+        if(row.instId!==market.native || !Number.isSafeInteger(ts) || typeof id!=="string" || !id ||
+           !Number.isFinite(size) || size<=0 || !["buy","sell"].includes(row.side) || seen.has(id))return null;
+        seen.add(id);minTs=Math.min(minTs,ts);maxTs=Math.max(maxTs,ts);
+        if(ts<openMs||ts>=closeMs)continue;
+        if(row.side==="buy")buy+=size;else sell+=size;
+        count++;
+      }
+      if(minTs>openMs||maxTs<closeMs||Math.abs(buy+sell-cachedBar.volume)>cachedBar.volume*1e-9)return null;
+      return {open_ms:openMs,buy_volume:buy,sell_volume:sell,trade_count:count,source:"okx_recent_trades_exact"};
     }
 
     if (market.exchange === "BITGET") {
