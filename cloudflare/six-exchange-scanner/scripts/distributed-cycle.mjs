@@ -1,5 +1,5 @@
 // Bounded development harness. No publication, credentials, proxy or recurring service.
-import {readFileSync,writeFileSync} from "node:fs";
+import {readFileSync,writeFileSync,statSync,openSync,closeSync,unlinkSync,renameSync,fsyncSync} from "node:fs";
 import {createHash} from "node:crypto";
 import {EXCHANGES,STEP_MS,DEFAULT_PARAMS,filterPausedMarkets,prefilterCandidate,confirmDirectionalCandidate,rankAndDeduplicate} from "../src/core.mjs";
 import {createHybridVenueClient,mapPool,VENUE_LIMITS,mergeRollingCandles} from "../src/venues.mjs";
@@ -20,7 +20,42 @@ function fixtureClient(ctx){
  async readDirectional(m,bar){return {open_ms:bar,buy_volume:300,sell_volume:100};},
  async readQuote(){return {price:124,ts:ctx.now};}};
 }
-function client(ctx){return ctx.fixture?fixtureClient(ctx):createHybridVenueClient({deadlineMs:ctx.deadline,maxAttempts:1});}
+function client(ctx,candleCache=new Map()){return ctx.fixture?fixtureClient(ctx):createHybridVenueClient({deadlineMs:ctx.deadline,maxAttempts:1,candleCache});}
+// Single writer, explicit storage path, no provider or cross-runner persistence implied.
+const CACHE_LIMIT=256*1024*1024;
+export async function withCycleCache(ctx,path,run){
+ validateContext(ctx);
+ const lock=path+".lock",tmp=path+".next";
+ const fd=openSync(lock,"wx",0o600);
+ try{
+  let previous=null;
+  try{
+   assert(statSync(path).size<=CACHE_LIMIT,"cache size exceeds guard");
+   const envelope=JSON.parse(readFileSync(path,"utf8"));
+   assert(envelope.digest===hash(envelope.payload),"cache digest mismatch");
+   previous=envelope.payload;
+   assert(previous.version===1&&previous.fixture===ctx.fixture&&Number.isSafeInteger(previous.bar)&&previous.bar%STEP_MS===0&&previous.bar<ctx.bar&&Array.isArray(previous.rows),"invalid, duplicate or out-of-order cache");
+  }catch(e){if(e.code!=="ENOENT")throw e;}
+  const cache=new Map(),seen=new Set();
+  for(const row of previous?.rows||[]){
+   const {market,bars}=row;
+   assert(EXCHANGES.includes(market.exchange)&&typeof market.native==="string"&&market.native.length>0&&!seen.has(key(market))&&validateWindow(bars,previous.bar),"invalid cached market");
+   seen.add(key(market));
+   if(ctx.bar-previous.bar<=2*STEP_MS&&(ctx.fixture||market.exchange!=="BINANCE"))cache.set(key(market),bars);
+  }
+  const restored=cache.size;
+  const result=await run(client(ctx,cache),cache);
+  assert(result.snapshot.ctx.bar===ctx.bar&&result.snapshot.ctx.fixture===ctx.fixture,"cache cycle mismatch");
+  const rows=result.snapshot.venues.filter(v=>v.ok&&!v.blocked).flatMap(v=>v.rows.filter(row=>validateWindow(row.bars,ctx.bar)));
+  const payload={version:1,fixture:ctx.fixture,bar:ctx.bar,rows};
+  const data=JSON.stringify({digest:hash(payload),payload});
+  assert(Buffer.byteLength(data)<=CACHE_LIMIT,"cache size exceeds guard");
+  const out=openSync(tmp,"wx",0o600);
+  try{writeFileSync(out,data);fsyncSync(out);}finally{closeSync(out);}
+  renameSync(tmp,path);
+  return {...result,cache:{restored,previous_bar:previous?.bar??null,saved:rows.length,bytes:Buffer.byteLength(data)}};
+ }finally{closeSync(fd);unlinkSync(lock);}
+}
 export async function acquire(ctx,c=client(ctx)){
  validateContext(ctx);c.beginBatch(budget.acquire);
  const venues=await Promise.all(EXCHANGES.map(async ex=>{
@@ -64,15 +99,23 @@ export async function verify(processed,c=client(processed.ctx)){
     const d=await c.readDirectional(p.market,ctx.bar);
     if(!d||d.open_ms!==ctx.bar||!Number.isFinite(d.buy_volume)||!Number.isFinite(d.sell_volume)||d.buy_volume<0||d.sell_volume<0||Math.abs(d.buy_volume+d.sell_volume-p.volume)>p.volume*1e-9){missing++;return;}
     reconciled++;const candidate=confirmDirectionalCandidate(p,d,DEFAULT_PARAMS);if(!candidate)return;
-    const q=await c.readQuote(p.market),now=ctx.fixture?ctx.now:Date.now();
-    if(!q||!Number.isFinite(q.price)||q.price<=0||!Number.isFinite(q.ts)||Math.abs(now-q.ts)>30000||Math.abs(q.price/candidate.close-1)>0.0015||!active(ctx)){quoteRejected++;return;}
-    confirmed.push({...candidate,entry:q.price});confirmedCount++;
+    confirmed.push(candidate);confirmedCount++;
    }catch{missing++;}
   });
   const {shortlist,...summary}=v;return {...summary,shortlisted:shortlist.length,reconciled,missing,quoteRejected,confirmed:confirmedCount};
  }));
+ const ranked=rankAndDeduplicate(confirmed);
+ const top=ranked[0];let topQuote=null;
+ // Production selects one candidate before checking its quote; never fall through.
+ if(top&&active(ctx)&&!c.isVenueBlocked(top.market.exchange)){
+  try{
+   const q=await c.readQuote(top.market),now=ctx.fixture?ctx.now:Date.now();
+   if(q&&Number.isFinite(q.price)&&q.price>0&&Number.isFinite(q.ts)&&now-q.ts>=-5000&&now-q.ts<=30000&&Math.abs(q.price/top.close-1)<=0.0015&&active(ctx))topQuote=q.price;
+  }catch{}
+  if(topQuote===null)venues.find(v=>v.ex===top.market.exchange).quoteRejected++;
+ }
  const complete=active(ctx)&&venues.every(v=>v.ok&&!v.blocked&&v.targeted===v.eligible-v.paused&&v.scanned===v.targeted&&v.reconciled===v.shortlisted&&!v.missing);
- return {bar:ctx.bar,fixture:ctx.fixture,complete,publish_enabled:false,venues,ranked:rankAndDeduplicate(confirmed).length,metrics:c.metrics,acquisition_metrics:processed.acquisition_metrics,acquisition_resources:processed.acquisition_resources,strategy_resources:processed.resources,finished_at:Date.now(),source_hash:processed.source_hash};
+ return {bar:ctx.bar,fixture:ctx.fixture,complete,publish_enabled:false,venues,ranked:ranked.length,top:top?{market:top.market,side:top.side,score:top.score,quote_accepted:topQuote!==null}:null,metrics:c.metrics,acquisition_metrics:processed.acquisition_metrics,acquisition_resources:processed.acquisition_resources,strategy_resources:processed.resources,finished_at:Date.now(),source_hash:processed.source_hash};
 }
 function load(path){const data=JSON.parse(readFileSync(path,"utf8"));assert(data.digest===hash(data.payload),"stage digest mismatch");return data.payload;}
 function save(path,payload){writeFileSync(path,JSON.stringify({digest:hash(payload),payload}),{flag:"wx"});}
@@ -93,11 +136,21 @@ async function main(){
   if(next-first<120000)await new Promise(resolve=>setTimeout(resolve,next-first+2000));
   const now=Date.now(),bar=latest(now),ctx={now,bar,deadline:bar+2*STEP_MS,fixture:false,paused:[]};
   if(ctx.deadline-now<120000){console.log("DISTRIBUTED_LIVE_SKIP insufficient bucket time");return;}
-  const c=client(ctx);
-  const snapshot=await measured(()=>acquire(ctx,c));
-  const processed=await measured(()=>processStrategies(snapshot));
-  const report=await measured(()=>verify(processed,c));
-  console.log("DISTRIBUTED_LIVE_REPORT "+JSON.stringify(report));
+  const run=async c=>{
+   const snapshot=await measured(()=>acquire(ctx,c));
+   const processed=await measured(()=>processStrategies(snapshot));
+   return {snapshot,report:await measured(()=>verify(processed,c))};
+  };
+  const result=input?await withCycleCache(ctx,input,run):await run(client(ctx));
+  console.log("DISTRIBUTED_LIVE_REPORT "+JSON.stringify({...result.report,cache:result.cache}));
+ }else if(stage==="fixture-cache"){
+  const now=Number(output),ctx={now,bar:latest(now),deadline:latest(now)+2*STEP_MS,fixture:true,paused:[]};
+  const result=await withCycleCache(ctx,input,async c=>{
+   const snapshot=await measured(()=>acquire(ctx,c));
+   return {snapshot,report:await measured(()=>verify(processStrategies(snapshot),c))};
+  });
+  assert(result.report.complete,"fixture cache cycle incomplete");
+  console.log("DISTRIBUTED_CACHE_REPORT "+JSON.stringify({bar:ctx.bar,...result.cache,complete:result.report.complete,publish_enabled:false}));
  }else throw Error("unknown stage");
 }
 if(process.argv[1]&&import.meta.url===new URL("file://"+process.argv[1]).href)await main();
