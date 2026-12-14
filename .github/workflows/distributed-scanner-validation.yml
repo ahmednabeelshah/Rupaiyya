@@ -1,0 +1,72 @@
+name: Distributed five-minute scanner validation
+on:
+  workflow_call:
+  push:
+    branches: [feat/distributed-5m-orchestration-20261214]
+    paths: ['.github/workflows/distributed-scanner-validation.yml']
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-distributed-validation
+  cancel-in-progress: false
+jobs:
+  market-data-acquisition:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --check cloudflare/six-exchange-scanner/scripts/distributed-cycle.mjs
+      - run: node cloudflare/six-exchange-scanner/scripts/distributed-cycle.mjs fixture-acquire unused snapshot.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fixture-acquisition
+          path: snapshot.json
+          retention-days: 1
+          if-no-files-found: error
+  strategy-processing:
+    needs: market-data-acquisition
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: fixture-acquisition
+      - run: node cloudflare/six-exchange-scanner/scripts/distributed-cycle.mjs strategy snapshot.json strategies.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fixture-strategy
+          path: strategies.json
+          retention-days: 1
+          if-no-files-found: error
+  advanced-verification:
+    needs: strategy-processing
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: fixture-strategy
+      - run: node cloudflare/six-exchange-scanner/scripts/distributed-cycle.mjs verify strategies.json
+      - name: Existing scanner regression
+        working-directory: cloudflare/six-exchange-scanner
+        run: npm test
+      - name: One bounded live development cycle (never scheduled)
+        if: github.event_name == 'push' && github.run_attempt == 1 && github.event.head_commit.message == 'Enable one-shot distributed scanner development validation'
+        run: timeout 300s node cloudflare/six-exchange-scanner/scripts/distributed-cycle.mjs live
