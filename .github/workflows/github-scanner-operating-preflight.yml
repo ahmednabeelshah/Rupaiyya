@@ -7,6 +7,8 @@ on:
       - 'cloudflare/six-exchange-scanner/scripts/github-operating-preflight.mjs'
       - 'cloudflare/six-exchange-scanner/scripts/github-fixture-pipeline.mjs'
       - 'cloudflare/six-exchange-scanner/test/github-operating-preflight.test.mjs'
+      - 'cloudflare/six-exchange-scanner/scripts/hourly-history-archive.mjs'
+      - 'cloudflare/six-exchange-scanner/test/hourly-history-archive.test.mjs'
 permissions:
   contents: read
 concurrency:
