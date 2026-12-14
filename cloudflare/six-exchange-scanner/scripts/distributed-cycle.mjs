@@ -65,8 +65,13 @@ export async function acquire(ctx,c=client(ctx)){
    const all=await c.discover(ex,ctx.now), {active:markets,paused}=filterPausedMarkets(all,ctx.paused||[]);
    assert(new Set(markets.map(key)).size===markets.length,"duplicate market");
    const rows=await mapPool(markets,VENUE_LIMITS[ex].concurrency,async market=>{
-    if(!active(ctx)||c.isVenueBlocked(ex))return {market,bars:null};
-    try{const bars=await c.readCandles(market,ctx.now);return {market,bars:validateWindow(bars,ctx.bar)?bars:null};}catch{return {market,bars:null};}
+    if(!active(ctx))return {market,bars:null,acquisition_failure:"deadline"};
+    if(c.isVenueBlocked(ex))return {market,bars:null,acquisition_failure:"venue_blocked"};
+    try{
+     const bars=await c.readCandles(market,ctx.now);
+     if(!bars)return {market,bars:null,acquisition_failure:c.isVenueBlocked(ex)?"venue_blocked":"window_unavailable"};
+     return validateWindow(bars,ctx.bar)?{market,bars}:{market,bars:null,acquisition_failure:"invalid_window"};
+    }catch{return {market,bars:null,acquisition_failure:c.isVenueBlocked(ex)?"venue_blocked":"read_error"};}
    });
    return {ex,ok:all.length>0,blocked:c.isVenueBlocked(ex),eligible:all.length,paused,rows};
   }catch(e){return {ex,ok:false,blocked:c.isVenueBlocked(ex),eligible:null,reason:String(e.message).slice(0,120),rows:[]};}
@@ -77,14 +82,17 @@ export function processStrategies(snapshot){
  const {ctx,venues}=snapshot;validateContext(ctx);
  assert(venues.length===EXCHANGES.length&&new Set(venues.map(v=>v.ex)).size===EXCHANGES.length&&venues.every(v=>EXCHANGES.includes(v.ex)),"invalid inventory");
  const results=venues.map(v=>{
-  const seen=new Set(),shortlist=[];let scanned=0;
-  for(const {market,bars} of v.rows){
+  const seen=new Set(),shortlist=[],acquisitionFailures=[];let scanned=0;
+  const allowedFailures=new Set(["deadline","venue_blocked","window_unavailable","invalid_window","read_error"]);
+  for(const {market,bars,acquisition_failure} of v.rows){
    assert(market.exchange===v.ex&&!seen.has(key(market)),"invalid market identity");seen.add(key(market));
-   if(!validateWindow(bars,ctx.bar))continue;
+   if(!validateWindow(bars,ctx.bar)){
+    acquisitionFailures.push({native:market.native,reason:allowedFailures.has(acquisition_failure)?acquisition_failure:"invalid_window"});continue;
+   }
    scanned++;
    const p=prefilterCandidate(market,bars,DEFAULT_PARAMS,ctx.now);if(p)shortlist.push(p);
   }
-  return {ex:v.ex,ok:v.ok,blocked:v.blocked,eligible:v.eligible,paused:v.paused||0,targeted:v.rows.length,scanned,shortlist};
+  return {ex:v.ex,ok:v.ok,blocked:v.blocked,eligible:v.eligible,paused:v.paused||0,targeted:v.rows.length,scanned,shortlist,acquisition_failures:acquisitionFailures};
  });
  return {ctx,source_hash:hash(snapshot),results,acquisition_metrics:structuredClone(snapshot.metrics),acquisition_resources:snapshot.resources};
 }
