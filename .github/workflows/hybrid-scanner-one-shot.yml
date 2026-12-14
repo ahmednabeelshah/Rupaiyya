@@ -8,42 +8,31 @@ permissions:
   contents: read
 jobs:
   live:
-    if: github.event.pull_request.number == 25 && github.event.before == 'fb26f42ca26250af6b1966456ed181098f25372d'
+    if: github.event.pull_request.number == 25 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/cloudflare-do-six-exchange-scanner-20261213'
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 7
     defaults:
       run:
         working-directory: cloudflare/six-exchange-scanner
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: One-shot commit gate
+        id: gate
+        run: |
+          if [ "$(git log -1 --format=%s)" = "Execute bounded six-venue parity and shadow once after conflict recovery" ]; then
+            echo 'execute=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'execute=false' >> "$GITHUB_OUTPUT"
+            echo 'ONE_SHOT_NOT_AUTHORIZED_FOR_THIS_COMMIT'
+          fi
       - name: Offline regression gate
+        if: steps.gate.outputs.execute == 'true'
         run: npm test
-      - name: Bounded live parity
-        run: |
-          set -euo pipefail
-          timeout 120s npm run shadow:parity -- --max-requests=120 --max-wall-ms=90000 | tee /tmp/rupaiyya-parity.log
-      - name: Whole-universe read-only shadow
-        run: |
-          set -euo pipefail
-          if grep -Eq 'HTTP (403|418|429|451)' /tmp/rupaiyya-parity.log; then
-            echo 'SHADOW_NOT_RUN: venue access or rate-limit refusal in parity; no immediate retry or alternate route'
-            exit 0
-          fi
-          if ! python3 - <<'PY'
-          import json
-          from pathlib import Path
-          lines=Path('/tmp/rupaiyya-parity.log').read_text().splitlines()
-          report=json.loads(next(x.split(' ',1)[1] for x in lines if x.startswith('LIVE_PARITY_REPORT ')))
-          if any(v.get('rate_limits',0) for v in report['metrics'].values()):
-              raise SystemExit(1)
-          if not all(v.get('ok') for v in report['discovery'].values()):
-              raise SystemExit(1)
-          PY
-          then
-            echo 'SHADOW_NOT_RUN: discovery or rate-limit gate failed'
-            exit 0
-          fi
-          timeout 280s npm run shadow:scan -- --max-requests=4500 --max-wall-ms=250000
+      - name: Bounded live verification (shared refusal state)
+        if: steps.gate.outputs.execute == 'true'
+        run: timeout 275s node scripts/live-parity-and-shadow.mjs --mode=combined --max-requests=4500 --max-wall-ms=250000

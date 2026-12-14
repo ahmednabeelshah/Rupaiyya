@@ -17,20 +17,20 @@ const args = new Map(
 const mode = args.get("--mode") || "parity";
 const maxPerExchange = Number(args.get("--max-per-exchange") || "0");
 const maxRequests = Number(args.get("--max-requests") || "0");
-const maxWallMs = Number(args.get("--max-wall-ms") || (mode === "shadow" ? "250000" : "90000"));
+const maxWallMs = Number(args.get("--max-wall-ms") || (mode === "parity" ? "90000" : "250000"));
 if (!Number.isSafeInteger(maxWallMs) || maxWallMs < 1000 || maxWallMs > 280000) throw new Error("Invalid wall-time limit");
 if (!Number.isSafeInteger(maxRequests) || maxRequests < 1 || maxRequests > 10000) {
   throw new Error("Explicit --max-requests=1..10000 required for live probes");
 }
 if (!Number.isSafeInteger(maxPerExchange) || maxPerExchange < 0) throw new Error("Invalid --max-per-exchange");
 
-async function runParityProbe() {
+async function runParityProbe(session = null) {
   const started = performance.now();
   const cpuStart = process.cpuUsage();
-  const nowMs = Date.now();
+  const nowMs = session?.nowMs ?? Date.now();
   const latestOpenMs = Math.floor(nowMs / STEP_MS) * STEP_MS - STEP_MS;
-  const client = createHybridVenueClient({deadlineMs: nowMs+maxWallMs});
-  client.beginBatch(maxRequests);
+  const client = session?.client ?? createHybridVenueClient({deadlineMs: nowMs+maxWallMs});
+  if (!session) client.beginBatch(maxRequests);
 
   const discovery = {};
   const marketsByExchange = {};
@@ -232,14 +232,15 @@ async function runParityProbe() {
         },
       }),
   );
+  return {discovery, marketsByExchange};
 }
 
-async function runShadowScan() {
+async function runShadowScan(session = null) {
   const started = performance.now();
   const cpuStart = process.cpuUsage();
-  const nowMs = Date.now();
-  const client = createHybridVenueClient({deadlineMs: nowMs+maxWallMs});
-  client.beginBatch(maxRequests);
+  const nowMs = session?.nowMs ?? Date.now();
+  const client = session?.client ?? createHybridVenueClient({deadlineMs: nowMs+maxWallMs});
+  if (!session) client.beginBatch(maxRequests);
 
   const venueSummary = {};
   const allConfirmed = [];
@@ -249,9 +250,13 @@ async function runShadowScan() {
       const exStart = performance.now();
       let markets = [];
       try {
-        markets = await client.discover(ex, nowMs);
+        if (session) {
+          if (!session.discovery[ex]?.ok) throw Error(session.discovery[ex]?.error || "Discovery unavailable");
+          if (client.isVenueBlocked(ex)) throw Error("Venue refused requests during parity; no retry");
+          markets = session.marketsByExchange[ex];
+        } else markets = await client.discover(ex, nowMs);
       } catch (err) {
-        venueSummary[ex] = { discovery_ok: false, error: String(err?.message || err) };
+        venueSummary[ex] = { discovery_ok: Boolean(session?.discovery[ex]?.ok), eligible_total: session?.marketsByExchange[ex]?.length || 0, targeted: session?.marketsByExchange[ex]?.length || 0, stage1_scanned: 0, stage1_missing: session?.marketsByExchange[ex]?.length || 0, error: String(err?.message || err), ...client.metrics[ex] };
         return;
       }
       const target = maxPerExchange > 0 ? markets.slice(0, maxPerExchange) : markets;
@@ -357,5 +362,13 @@ async function runShadowScan() {
   );
 }
 
-if (mode === "shadow") await runShadowScan();
-else await runParityProbe();
+if (mode === "combined") {
+  const nowMs = Date.now();
+  const deadlineMs = Math.min(nowMs + maxWallMs, (Math.floor(nowMs / STEP_MS) + 1) * STEP_MS);
+  const client = createHybridVenueClient({deadlineMs,maxAttempts:1});
+  client.beginBatch(maxRequests);
+  const discovery = await runParityProbe({nowMs,client});
+  await runShadowScan({nowMs,client,...discovery});
+} else if (mode === "shadow") await runShadowScan();
+else if (mode === "parity") await runParityProbe();
+else throw new Error("Invalid mode");
