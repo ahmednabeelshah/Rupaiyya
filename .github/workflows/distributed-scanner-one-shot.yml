@@ -1,0 +1,26 @@
+name: Distributed scanner one-shot live validation
+on:
+  push:
+    branches: [feat/distributed-5m-orchestration-20261214]
+    paths: ['.github/workflows/distributed-scanner-one-shot.yml']
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-distributed-validation
+  cancel-in-progress: false
+jobs:
+  live:
+    if: github.run_attempt == 1 && github.event.head_commit.message == 'Authorize one phase-aligned distributed development probe'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Distributed stage regression
+        run: node --test cloudflare/six-exchange-scanner/test/distributed-cycle.test.mjs
+      - name: Bounded live development probe
+        run: timeout 430s node cloudflare/six-exchange-scanner/scripts/distributed-cycle.mjs live
