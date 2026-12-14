@@ -664,11 +664,14 @@ def main():
         trial = store.sb.read("app_state", "scanner_5m_live_trial")
         experimental = not live and trial_is_active(trial, now)
         # Existing signals must still be managed after a trial expires.
-        lifecycle = requested_live or experimental or bool(store.open_signals())
+        lifecycle = requested_live or experimental or bool(store.open_signals()) or store.has_pending()
         if lifecycle:
             store = SignalStore(init_firebase())
-        params = load_promoted_params()
-        validate_params(params)
+        # Closure and recovery must not depend on discovery of new markets.
+        if lifecycle:
+            repaired = store.heal()
+            if repaired:
+                print("FIRESTORE_MIRROR_REPAIRED", repaired, flush=True)
         if lifecycle:
             r = requests.get(f"{BINANCE_FAPI}/fapi/v1/ticker/24hr", headers=PROXY_HEADERS, timeout=10)
             r.raise_for_status()
@@ -677,6 +680,8 @@ def main():
                 raise RuntimeError("Binance price feed unavailable")
             manage_open_signals(prices)
             push_open_price_updates(prices)
+        params = load_promoted_params()
+        validate_params(params)
         stats = scan_5m_signals(params, publish=live or experimental, experimental=experimental,
                                trial_expires_at=trial.get("expires_at") if experimental else None)
         status = ("NO_ELIGIBLE_SYMBOLS" if stats["configured"] == 0 else

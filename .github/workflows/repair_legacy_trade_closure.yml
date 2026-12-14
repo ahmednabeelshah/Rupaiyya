@@ -1,0 +1,28 @@
+name: Repair legacy terminal trade closure
+on:
+  push:
+    branches: [main]
+    paths: ['scripts/repair_legacy_trade_closure.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-5m-scalp
+  cancel-in-progress: false
+jobs:
+  repair:
+    if: vars.FIRESTORE_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Reconcile and verify authoritative terminal trades
+        env:
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
+        run: python -m scripts.repair_legacy_trade_closure
