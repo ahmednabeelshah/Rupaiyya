@@ -48,7 +48,9 @@ class SignalStore:
         self.fs = fs                  # firestore client, or None = Supabase only
         self.sb = sb
         self.fs_down = fs is None
-        self.trade_index_unavailable = False  # a missing query index is not a signal-write outage
+        self.trade_index_unavailable = False
+        self._active_trades = None
+        self._trade_inventory_failed = False
         self._fs_mod = fs_mod         # firebase_admin.firestore (lazy; injectable for tests)
 
     # ---- mirror plumbing -------------------------------------------------------------------------
@@ -77,58 +79,129 @@ class SignalStore:
 
     def write_signal(self, signal_id, fields, merge=True):
         payload = enc(fields)
-        if self.fs is not None:
+        terminal = bool(fields.get("shadow_final"))
+        if self.fs is not None or terminal:
             payload["fs_pending"] = True
-        self.sb.write("signals", signal_id, payload, merge)           # authoritative; raises on failure
+        self.sb.write("signals", signal_id, payload, merge)
         if self.fs is None:
             return
         ok = self._mirror("signal " + signal_id,
                           lambda: self.fs.collection("signals").document(signal_id).set(fields, merge=merge))
-        if ok:
+        # Terminal pending cannot be cleared until user-trade effects commit.
+        if ok and not terminal:
             self.sb.write("signals", signal_id, {"fs_pending": False}, True)
 
+    @staticmethod
+    def _index_error(exc):
+        return type(exc).__name__ == "FailedPrecondition" and "index" in str(exc).lower()
+
+    def active_trade_inventory(self):
+        """One bounded collection-group read per tick; no composite index dependency."""
+        if self._active_trades is not None:
+            return self._active_trades
+        if self._trade_inventory_failed or self.fs_down:
+            return None
+        def go():
+            limit = 1000
+            try:
+                rows = list(self.fs.collection_group("user_trades").where("status", "==", "ACTIVE").limit(limit + 1).stream())
+            except Exception as exc:
+                if not self._index_error(exc):
+                    raise
+                # Unfiltered document-name order avoids custom field indexes.
+                # Never use a truncated inventory as proof of closure.
+                print("FIRESTORE_TRADE_INDEX_FALLBACK", flush=True)
+                rows = list(self.fs.collection_group("user_trades").limit(limit + 1).stream())
+            if len(rows) > limit:
+                raise RuntimeError("TRADE_INVENTORY_LIMIT")
+            result = {}
+            for row in rows:
+                d = row.to_dict() or {}
+                sid = d.get("signal_id")
+                if d.get("status") == "ACTIVE" and isinstance(sid, str) and OWN_ID.fullmatch(sid):
+                    result.setdefault(sid, []).append(row)
+            self._active_trades = result
+        # Keep query/index failures isolated from unrelated signal mirrors.
+        if not self.sb.firestore_best_effort("active trade inventory", go):
+            self._trade_inventory_failed = True
+            self.trade_index_unavailable = True
+            return None
+        return self._active_trades
+
     def close_user_trades(self, signal_id, outcome, exit_px, realized_r, closed_at):
-        """Firestore-only until per-user state moves to Supabase (Phase 4). Idempotent: only ACTIVE trades match."""
-        if self.fs is None:
-            return True               # no mirror configured: nothing to close
-        if self.trade_index_unavailable:
+        """Atomic compare-and-close; retry cannot double-decrement account counters."""
+        if self.fs is None or self.fs_down:
+            return False
+        inventory = self.active_trade_inventory()
+        if inventory is None:
+            return False
+        rows = inventory.get(signal_id, [])
+        if rows and (outcome not in ("SL_HIT", "TP1_HIT", "TP2_HIT", "EXPIRED") or
+                     not isinstance(closed_at, datetime.datetime) or
+                     not isinstance(exit_px, (int, float)) or not math.isfinite(exit_px) or exit_px <= 0 or
+                     not isinstance(realized_r, (int, float)) or not math.isfinite(realized_r)):
             return False
         fs_mod = self._firestore()
 
+        @fs_mod.transactional
+        def close_one(tx, ref):
+            snap = ref.get(transaction=tx)
+            d = snap.to_dict() or {}
+            if not snap.exists or d.get("status") != "ACTIVE" or d.get("signal_id") != signal_id:
+                return
+            user = ref.parent.parent
+            if user is None:
+                raise RuntimeError("Missing trade owner reference")
+            parent = user.get(transaction=tx)
+            if not parent.exists:
+                raise RuntimeError("Missing trade owner")
+            account = parent.to_dict() or {}
+            count = account.get("active_trade_count", 0)
+            if not isinstance(count, int) or isinstance(count, bool):
+                raise RuntimeError("Invalid active trade count")
+            # Read both documents before writes. Only ACTIVE -> CLOSED changes count.
+            tx.update(ref, {"status": "CLOSED", "close_reason": outcome,
+                            "exit_price": exit_px, "realized_r": realized_r,
+                            "closed_at": closed_at})
+            tx.update(user, {"active_signal_ids": fs_mod.ArrayRemove([signal_id]),
+                             "active_trade_count": max(0, count - 1),
+                             "updated_at": closed_at})
+
         def go():
-            # Materialize the bounded-by-signal query before changing any trade.
-            # A missing composite index must not disable unrelated signal writes.
-            try:
-                rows = list(self.fs.collection_group("user_trades").where("signal_id", "==", signal_id)
-                            .where("status", "==", "ACTIVE").stream())
-            except Exception as exc:
-                if type(exc).__name__ == "FailedPrecondition" and "requires an index" in str(exc).lower():
-                    self.trade_index_unavailable = True
-                    print("FIRESTORE_TRADE_INDEX_REQUIRED", signal_id, flush=True)
-                    return
-                raise
-            for ut in rows:
-                ut.reference.set({"status": "CLOSED", "close_reason": outcome, "exit_price": exit_px,
-                                  "realized_r": realized_r, "closed_at": closed_at}, merge=True)
-                user_doc = ut.reference.parent.parent
-                if user_doc:
-                    user_doc.set({"active_signal_ids": fs_mod.ArrayRemove([signal_id]),
-                                  "active_trade_count": fs_mod.Increment(-1),
-                                  "updated_at": closed_at}, merge=True)
-        return self._mirror("user_trades " + signal_id, go) and not self.trade_index_unavailable
+            for row in rows:
+                close_one(self.fs.transaction(), row.reference)
+            # Verify the exact affected documents before clearing authoritative pending.
+            for row in rows:
+                snap = row.reference.get()
+                if snap.exists and (snap.to_dict() or {}).get("status") == "ACTIVE":
+                    raise RuntimeError("Trade still active after transaction")
+        if rows and not self.sb.firestore_best_effort("user trade closure " + signal_id, go):
+            return False
+        inventory.pop(signal_id, None)
+        self.sb.write("signals", signal_id, {"fs_pending": False}, True)
+        return True
 
     def mark_pending(self, signal_id):
-        """Flag a signal whose Firestore side effects failed so heal() retries them."""
-        if self.fs is not None:
-            self.sb.write("signals", signal_id, {"fs_pending": True}, True)
+        self.sb.write("signals", signal_id, {"fs_pending": True}, True)
+
+    def has_pending(self):
+        return bool(self.sb.read_by_field("signals", "fs_pending", "true", limit=1))
 
     def heal(self):
-        """Re-mirror signals whose Firestore copy failed earlier. Returns the number repaired."""
+        """Reconcile pending mirrors plus orphaned active legacy trades, even after expiry."""
         if self.fs_down:
             return 0
+        inventory = self.active_trade_inventory()
+        pending = dict(self.sb.read_by_field("signals", "fs_pending", "true"))
+        if inventory is not None:
+            for sid in inventory:
+                if sid not in pending:
+                    raw = self.sb.read("signals", sid)
+                    if raw.get("shadow_final"):
+                        pending[sid] = raw
         fixed = 0
-        for signal_id, raw in self.sb.read_by_field("signals", "fs_pending", "true"):
-            if not OWN_ID.match(signal_id):
+        for signal_id, raw in pending.items():
+            if not OWN_ID.fullmatch(signal_id):
                 continue
             fields = dec(raw)
             fields.pop("fs_pending", None)
@@ -137,8 +210,9 @@ class SignalStore:
             if ok and fields.get("shadow_final"):
                 ok = self.close_user_trades(signal_id, fields.get("global_status"), fields.get("exit_price"),
                                             fields.get("actual_outcome_r"), fields.get("closed_at"))
-            if ok:
+            elif ok:
                 self.sb.write("signals", signal_id, {"fs_pending": False}, True)
+            if ok:
                 fixed += 1
         return fixed
 
