@@ -24,7 +24,7 @@ jobs:
       - name: One-shot commit gate
         id: gate
         run: |
-          if [ "$(git log -1 --format=%s)" = "Verify bounded bulk groups and delayed directional recovery" ]; then
+          if [ "$(git log -1 --format=%s)" = "Verify decimal Gate sizes and bounded OKX history pagination" ]; then
             echo 'execute=true' >> "$GITHUB_OUTPUT"
           else
             echo 'execute=false' >> "$GITHUB_OUTPUT"

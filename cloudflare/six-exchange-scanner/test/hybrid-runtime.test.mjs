@@ -76,3 +76,10 @@ test("multi-group stream acquisition must finish before candle evaluation",async
   assert.equal(c.calls.filter(x=>x[0]==="candles").length,0);
   await cycle.advance();assert.equal(c.calls.filter(x=>x[0]==="candles").length,EXCHANGES.length);
 });
+
+test("capacity lower bound exposes impossible REST-only full-universe scan",async()=>{
+  const {restAlarmLowerBound,SUSTAINABLE_ALARMS_PER_CYCLE}=await import("../src/hybrid-runtime.mjs");
+  assert.equal(SUSTAINABLE_ALARMS_PER_CYCLE,13);
+  assert.equal(restAlarmLowerBound(4283),108);
+  assert.equal(restAlarmLowerBound(4283)*288,31104);
+});

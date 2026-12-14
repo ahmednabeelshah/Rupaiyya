@@ -178,3 +178,45 @@ test("Gate saturated minimum interval remains fail closed with diagnostic reason
   assert.equal(c.metrics.GATE.directional_failure.reason,"gate_saturated_minimum_range");
   assert.ok(c.metrics.GATE.stage2_requests<=20);
 });
+
+test("Gate explicitly requests signed decimal sizes and candle volumes",async()=>{
+  const open=1797216000000,market={exchange:"GATE",native:"ETH_USDT"};
+  const c=createHybridVenueClient({fetcher:async(url,opts)=>{
+    assert.equal(opts.headers["X-Gate-Size-Decimal"],"1");
+    return new Response(JSON.stringify([
+      {id:"1",contract:market.native,create_time_ms:open+1,size:"0.125"},
+      {id:"2",contract:market.native,create_time_ms:open+2,size:"-0.375"}]));
+  }});
+  const d=await c.readDirectional(market,open);
+  assert.equal(d.buy_volume,0.125);assert.equal(d.sell_volume,0.375);
+});
+test("Gate rejects invalid native size without coercion and records its shape",async()=>{
+  const open=1797216000000,market={exchange:"GATE",native:"ETH_USDT"};
+  for(const size of [true,null,"0","",{}, "1e2"]){
+    const c=createHybridVenueClient({fetcher:async()=>new Response(JSON.stringify([{id:"1",contract:market.native,create_time_ms:open+1,size}]))});
+    assert.equal(await c.readDirectional(market,open),null);
+    assert.equal(c.metrics.GATE.directional_failure.reason,"gate_invalid_trade_size");
+    assert.equal(c.metrics.GATE.directional_failure.size_type,typeof size);
+  }
+});
+test("OKX pages older history by exclusive tradeId within four-slot reserve",async()=>{
+  const open=100*STEP_MS,market={exchange:"OKX",native:"ETH-USDT-SWAP"};
+  const trade=(id,ts,sz,side)=>({instId:market.native,tradeId:String(id),ts:String(ts),sz:String(sz),side});
+  const recent=[trade(600,open+STEP_MS,9,"buy"),...Array.from({length:499},(_,i)=>trade(599-i,open+1000-i,1,"buy"))];
+  const history=[trade(100,open+1,1,"sell"),trade(99,open-1,9,"sell")];
+  const calls=[];
+  const c=createHybridVenueClient({candleCache:new Map([["OKX:"+market.native,[{open_ms:open,volume:500}]]]),fetcher:async url=>{
+    calls.push(url);
+    if(url.includes("taker-volume-contract"))return new Response(JSON.stringify({code:"0",data:[]}));
+    if(url.includes("history-trades")){
+      const p=new URL(url).searchParams;
+      assert.equal(p.get("after"),"101");assert.equal(p.get("type"),"1");assert.equal(p.get("limit"),"100");
+      return new Response(JSON.stringify({code:"0",data:history}));
+    }
+    return new Response(JSON.stringify({code:"0",data:recent}));
+  }});
+  c.beginBatch(4);
+  const d=await c.readDirectional(market,open);
+  assert.equal(d.source,"okx_paginated_trades_exact");assert.equal(d.buy_volume,499);assert.equal(d.sell_volume,1);
+  assert.equal(calls.length,3);assert.equal(c.requestsRemaining(),1);
+});

@@ -201,7 +201,7 @@ export function createHybridVenueClient(options = {}) {
       else stat.stage1_requests++;
       try {
         const res = await fetcher(url, {
-          headers,
+          headers: exchange === "GATE" ? {...headers, "X-Gate-Size-Decimal":"1"} : headers,
           signal: AbortSignal.timeout(Math.max(1, Math.min(timeoutMs, (options.deadlineMs ?? Infinity) - Date.now()))),
           redirect: "error",
         });
@@ -575,8 +575,10 @@ export function createHybridVenueClient(options = {}) {
           if(!Number.isFinite(ts)||ts<from*1000||ts>=(to+1)*1000)return fail("gate_timestamp_outside_range",{pages,from,to,ts:Number.isFinite(ts)?ts:null});
           if(ts<openMs||ts>=closeMs)continue;
           const idKey=String(id);if(seen.has(idKey))continue;seen.add(idKey);
-          const signed=Number(row.size);
-          if(!Number.isFinite(signed)||signed===0)return fail("gate_invalid_trade_size",{pages});
+          // Gate native decimal contract quantity: preserve sign and fraction. Never coerce null, boolean or empty values.
+          const rawSize=row.size;
+          const signed=typeof rawSize==="number"||typeof rawSize==="string"&&/^-?\d+(?:\.\d+)?$/.test(rawSize)?Number(rawSize):NaN;
+          if(!Number.isFinite(signed)||signed===0)return fail("gate_invalid_trade_size",{pages,size_type:typeof rawSize,size_value:typeof rawSize==="string"||typeof rawSize==="number"?String(rawSize).slice(0,80):null});
           if(signed>0)buyVolume+=signed;else sellVolume-=signed;
           tradeCount++;
         }
@@ -606,26 +608,41 @@ export function createHybridVenueClient(options = {}) {
         source:"okx_taker_volume_unit_1"} : null;
       if (!cachedBar || (aggregate && Math.abs(buyVolume+sellVolume-cachedBar.volume)<=cachedBar.volume*1e-9)) return aggregate;
       // Run 49200896215: statistics remained short of the final candle after +30s.
-      // Two single-attempt directional requests plus two quote attempts fit the
-      // existing four-slot reserve; never synthesize a missing side.
+      // Keep the existing four-slot reserve: aggregate, recent page, at most one
+      // documented history page, and one quote attempt. Never infer a side.
       if (remainingRequests < 1) return fail("okx_recovery_budget");
       const trades = await requestJson("OKX",
         "https://www.okx.com/api/v5/market/trades?"+new URLSearchParams({instId:market.native,limit:"500"}),
         {stage:2,maxAttempts:1});
       if (trades?.code !== "0" || !Array.isArray(trades.data) || !trades.data.length || trades.data.length>500) return fail("okx_invalid_trade_response");
       const closeMs=openMs+STEP_MS, seen=new Set();
-      let buy=0,sell=0,minTs=Infinity,maxTs=-Infinity,count=0;
-      for(const row of trades.data){
-        const ts=Number(row.ts),size=Number(row.sz),id=row.tradeId;
-        if(row.instId!==market.native || !Number.isSafeInteger(ts) || typeof id!=="string" || !id ||
-           !Number.isFinite(size) || size<=0 || !["buy","sell"].includes(row.side) || seen.has(id))return null;
-        seen.add(id);minTs=Math.min(minTs,ts);maxTs=Math.max(maxTs,ts);
-        if(ts<openMs||ts>=closeMs)continue;
-        if(row.side==="buy")buy+=size;else sell+=size;
-        count++;
+      let buy=0,sell=0,minTs=Infinity,maxTs=-Infinity,count=0,lastId=null,pages=1;
+      const consume=(rows,limit)=>{
+        if(!Array.isArray(rows)||!rows.length||rows.length>limit)return false;
+        for(const row of rows){
+          const ts=Number(row.ts),size=Number(row.sz),id=row.tradeId;
+          if(row.instId!==market.native || !Number.isSafeInteger(ts) || typeof id!=="string" || !/^\d+$/.test(id) ||
+             !Number.isFinite(size) || size<=0 || !["buy","sell"].includes(row.side) || seen.has(id) ||
+             (lastId!==null && BigInt(id)>=BigInt(lastId)) || ts>minTs)return false;
+          seen.add(id);lastId=id;minTs=Math.min(minTs,ts);maxTs=Math.max(maxTs,ts);
+          if(ts<openMs||ts>=closeMs)continue;
+          if(row.side==="buy")buy+=size;else sell+=size;
+          count++;
+        }
+        return true;
+      };
+      if(!consume(trades.data,500))return fail("okx_invalid_trade_page",{pages});
+      // Only use the spare slot when the caller still has the original four-slot reserve.
+      // The cursor is exclusive (older trade IDs), so overlap or non-progress fails closed.
+      if(minTs>openMs && remainingRequests>=2 && trades.data.length===500){
+        const history=await requestJson("OKX",
+          "https://www.okx.com/api/v5/market/history-trades?"+new URLSearchParams({instId:market.native,type:"1",after:lastId,limit:"100"}),
+          {stage:2,maxAttempts:1});
+        pages++;
+        if(history?.code!=="0"||!consume(history.data,100))return fail("okx_invalid_trade_page",{pages});
       }
-      if(minTs>openMs||maxTs<closeMs||Math.abs(buy+sell-cachedBar.volume)>cachedBar.volume*1e-9)return fail("okx_incomplete_trade_window",{min_ts:minTs,max_ts:maxTs,trade_count:count,trade_volume:buy+sell,candle_volume:cachedBar.volume});
-      return {open_ms:openMs,buy_volume:buy,sell_volume:sell,trade_count:count,source:"okx_recent_trades_exact"};
+      if(minTs>openMs||maxTs<closeMs||Math.abs(buy+sell-cachedBar.volume)>cachedBar.volume*1e-9)return fail("okx_incomplete_trade_window",{pages,min_ts:minTs,max_ts:maxTs,trade_count:count,trade_volume:buy+sell,candle_volume:cachedBar.volume});
+      return {open_ms:openMs,buy_volume:buy,sell_volume:sell,trade_count:count,source:pages===1?"okx_recent_trades_exact":"okx_paginated_trades_exact"};
     }
 
     if (market.exchange === "BITGET") {
@@ -740,7 +757,7 @@ export function createHybridVenueClient(options = {}) {
       const b = await requestJson(
         "OKX",
         `https://www.okx.com/api/v5/market/ticker?${new URLSearchParams({ instId: market.native })}`,
-        { stage: 3 },
+        { stage: 3, maxAttempts: 1 },
       );
       const r = b?.data?.[0];
       return { price: Number(r?.last), ts: Number(r?.ts) };

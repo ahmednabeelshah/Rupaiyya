@@ -8,6 +8,13 @@ import { mapPool } from "./venues.mjs";
 // simultaneous outbound connections. Reserve at least ten calls for controls.
 export const HYBRID_BATCH_REQUESTS = 40;
 const CANDLE_BATCH = 36;
+// A five-minute service must reserve room for discovery, acquisition, scoring and direction.
+// 13 is the conservative per-cycle allowance: 13 * 288 = 3744, leaving 256 for recovery.
+export const SUSTAINABLE_ALARMS_PER_CYCLE = Math.floor(4000 / 288);
+export function restAlarmLowerBound(marketCount, requestCap=HYBRID_BATCH_REQUESTS) {
+  if(!Number.isSafeInteger(marketCount)||marketCount<0||!Number.isSafeInteger(requestCap)||requestCap<1)throw new RangeError("invalid capacity inputs");
+  return Math.ceil(marketCount/requestCap);
+}
 const CONCURRENCY = 6;
 const MAX_GATE_DIRECTIONAL_PLUS_QUOTE = 21;
 // Non-Gate adapters use at most one directional and one quote request;
@@ -134,6 +141,7 @@ export class HybridShadowCycle {
     return { mode:"hybrid_shadow", publish_enabled:false, phase:this.phase,
       complete, reason:this.reason, latest_closed_bar_ms:this.latestOpen,
       wall_ms:Math.max(0,this.clock()-this.now), stage1_attempted:this.cursor,
+      capacity_plan:{sustainable_alarms_per_cycle:SUSTAINABLE_ALARMS_PER_CYCLE,rest_only_lower_bound:restAlarmLowerBound(this.markets.length),rest_only_fits:restAlarmLowerBound(this.markets.length)<=SUSTAINABLE_ALARMS_PER_CYCLE},
       directional_attempted:this.directionalCursor, venues:this.stats,
       ranked_deduped:rankAndDeduplicate(this.confirmed).length,
       requests_and_decoded_bytes:this.client.metrics };
