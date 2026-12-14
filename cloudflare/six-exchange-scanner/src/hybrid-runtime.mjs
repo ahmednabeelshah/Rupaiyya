@@ -65,8 +65,8 @@ export class HybridShadowCycle {
       this.phase = this.client.hasStreamSource ? "stream_prefetch" : "candles";
       if (!this.markets.length) { this.reason = "no_eligible_markets"; this.phase = "done"; }
     } else if (this.phase === "stream_prefetch") {
-      await this.client.prefetchClosed(this.markets,this.now);
-      this.phase="candles";
+      const complete=await this.client.prefetchClosed(this.markets,this.now);
+      if(complete!==false)this.phase="candles";
     } else if (this.phase === "candles") {
       const batch = this.markets.slice(this.cursor, this.cursor + CANDLE_BATCH);
       await mapPool(batch, CONCURRENCY, async market => {

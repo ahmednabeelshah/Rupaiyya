@@ -134,6 +134,7 @@ export function createHybridVenueClient(options = {}) {
   const candleCache = options.candleCache || new Map();
   const verifiedStreamMarkets = new Set(options.verifiedStreamMarkets || []);
   const streamedKeys = new Set();
+  let streamPlan = null;
 
   // Access and rate-limit refusals are terminal for this bounded client session.
   const blockedVenues = new Map();
@@ -168,6 +169,9 @@ export function createHybridVenueClient(options = {}) {
         stream_bytes: 0,
         stream_hits: 0,
         stream_seeded: 0,
+        stream_groups_planned: 0,
+        stream_groups_attempted: 0,
+        directional_failure: null,
         incremental_reads: 0,
         cold_reads: 0,
         elapsed_ms: 0,
@@ -298,24 +302,41 @@ export function createHybridVenueClient(options = {}) {
     }
   }
 
+  // Plan every allowlisted warm market, not only the first 32 of each venue.
+  // At most one group per venue per alarm; existing socket/frame/time guards
+  // remain in the supplied collector. A rejected venue is never retried.
   async function prefetchClosed(markets,nowMs) {
-    if(!options.streamCollector||!verifiedStreamMarkets.size)return;
+    if(!options.streamCollector||!verifiedStreamMarkets.size)return true;
     const latest=Math.floor(nowMs/STEP_MS)*STEP_MS-STEP_MS;
-    for(const exchange of EXCHANGES){
-      if(!CLOSED_CANDLE_ENDPOINTS[exchange]||blockedVenues.has(exchange)||remainingRequests<1)continue;
-      const selected=markets.filter(m=>{
-        const key=m.exchange+":"+m.native,prior=candleCache.get(key);
-        return m.exchange===exchange&&verifiedStreamMarkets.has(key)&&
-          Array.isArray(prior)&&prior.length===24&&prior.at(-1).open_ms===latest-STEP_MS&&
-          !!mergeRollingCandles([],prior,latest-STEP_MS);
-      }).slice(0,32);
-      if(!selected.length)continue;
+    if(!streamPlan||streamPlan.latest!==latest){
+      streamedKeys.clear();
+      const queues=new Map();
+      for(const exchange of EXCHANGES){
+        if(!CLOSED_CANDLE_ENDPOINTS[exchange]||blockedVenues.has(exchange))continue;
+        const selected=markets.filter(m=>{
+          const key=m.exchange+":"+m.native,prior=candleCache.get(key);
+          return m.exchange===exchange&&verifiedStreamMarkets.has(key)&&
+            Array.isArray(prior)&&prior.length===24&&prior.at(-1).open_ms===latest-STEP_MS&&
+            !!mergeRollingCandles([],prior,latest-STEP_MS);
+        });
+        const groups=[];
+        for(let i=0;i<selected.length;i+=32)groups.push(selected.slice(i,i+32));
+        queues.set(exchange,groups);
+        metrics[exchange].stream_groups_planned=groups.length;
+      }
+      streamPlan={latest,queues};
+    }
+    for(const [exchange,groups] of streamPlan.queues){
+      if(blockedVenues.has(exchange)){groups.length=0;continue;}
+      if(!groups.length||remainingRequests<1)continue;
+      if(Date.now()>=(options.deadlineMs??Infinity))break;
+      const selected=groups.shift();
       remainingRequests--;
-      const stat=metrics[exchange];stat.stream_connections++;
+      const stat=metrics[exchange];stat.stream_connections++;stat.stream_groups_attempted++;
       const result=await options.streamCollector(exchange,selected,latest);
       stat.stream_frames+=result.frames||0;stat.stream_bytes+=result.bytes||0;
       if(["connection_error","subscription_error","subscription_refused","resource_limit"].includes(result.reason)){
-        blockedVenues.set(exchange,new Error(exchange+" candle stream "+result.reason));continue;
+        blockedVenues.set(exchange,new Error(exchange+" candle stream "+result.reason));groups.length=0;continue;
       }
       for(const market of selected){
         const key=exchange+":"+market.native,bar=result.bars?.get(market.native);
@@ -324,6 +345,7 @@ export function createHybridVenueClient(options = {}) {
         if(merged){candleCache.set(key,merged);streamedKeys.add(key);stat.stream_seeded++;}
       }
     }
+    return [...streamPlan.queues.values()].every(groups=>!groups.length);
   }
 
   async function readCandles(market, nowMs = Date.now()) {
@@ -506,6 +528,8 @@ export function createHybridVenueClient(options = {}) {
   async function readDirectional(market, openMs) {
     const key = market.exchange + ":" + market.native;
     const cachedBar = candleCache.get(key)?.findLast((b) => b.open_ms === openMs) || null;
+    metrics[market.exchange].directional_failure=null;
+    const fail=(reason,details={})=>{metrics[market.exchange].directional_failure={native:market.native,open_ms:openMs,reason,...details};return null;};
 
     if (market.exchange === "BINANCE") {
       if (
@@ -531,33 +555,33 @@ export function createHybridVenueClient(options = {}) {
       const seen=new Set();
       let pages=0,buyVolume=0,sellVolume=0,tradeCount=0;
       while(pending.length){
-        if(++pages>MAX_GATE_TRADE_PAGES)return null;
+        if(++pages>MAX_GATE_TRADE_PAGES)return fail("gate_page_cap",{pages:pages-1,pending:pending.length,trade_count:tradeCount});
         const [from,to]=pending.pop();
         const params={contract:market.native,from:String(from),to:String(to),limit:String(GATE_TRADE_LIMIT)};
         const rows=await requestJson("GATE",
           "https://api.gateio.ws/api/v4/futures/usdt/trades?"+new URLSearchParams(params),
           {stage:2,maxAttempts:1,headers:{...DEFAULT_HEADERS,timeUnit:"microsecond"}});
-        if(!Array.isArray(rows))return null;
+        if(!Array.isArray(rows))return fail("gate_invalid_response",{pages});
         if(rows.length>=GATE_TRADE_LIMIT){
-          if(to-from<=1)return null;
+          if(to-from<=1)return fail("gate_saturated_minimum_range",{pages,from,to,rows:rows.length});
           const mid=Math.floor((from+to)/2);
           pending.push([from,mid],[mid,to]);continue;
         }
         for(const row of rows){
           const id=row?.id;
-          if(id==null||(typeof id==="number"&&!Number.isSafeInteger(id)))return null;
-          if(row.contract!=null&&row.contract!==market.native)return null;
+          if(id==null||(typeof id==="number"&&!Number.isSafeInteger(id)))return fail("gate_invalid_trade_id",{pages});
+          if(row.contract!=null&&row.contract!==market.native)return fail("gate_contract_mismatch",{pages});
           const ts=gateTradeTime(row);
-          if(!Number.isFinite(ts)||ts<from*1000||ts>=(to+1)*1000)return null;
+          if(!Number.isFinite(ts)||ts<from*1000||ts>=(to+1)*1000)return fail("gate_timestamp_outside_range",{pages,from,to,ts:Number.isFinite(ts)?ts:null});
           if(ts<openMs||ts>=closeMs)continue;
           const idKey=String(id);if(seen.has(idKey))continue;seen.add(idKey);
           const signed=Number(row.size);
-          if(!Number.isFinite(signed)||signed===0)return null;
+          if(!Number.isFinite(signed)||signed===0)return fail("gate_invalid_trade_size",{pages});
           if(signed>0)buyVolume+=signed;else sellVolume-=signed;
           tradeCount++;
         }
       }
-      if(!tradeCount&&cachedBar?.volume>0)return null;
+      if(!tradeCount&&cachedBar?.volume>0)return fail("gate_empty_nonzero_candle",{pages});
       return {open_ms:openMs,buy_volume:buyVolume,sell_volume:sellVolume,trade_count:tradeCount,source:"gate_bounded_time_range_trades"};
     }
 
@@ -584,11 +608,11 @@ export function createHybridVenueClient(options = {}) {
       // Run 49200896215: statistics remained short of the final candle after +30s.
       // Two single-attempt directional requests plus two quote attempts fit the
       // existing four-slot reserve; never synthesize a missing side.
-      if (remainingRequests < 1) return null;
+      if (remainingRequests < 1) return fail("okx_recovery_budget");
       const trades = await requestJson("OKX",
         "https://www.okx.com/api/v5/market/trades?"+new URLSearchParams({instId:market.native,limit:"500"}),
         {stage:2,maxAttempts:1});
-      if (trades?.code !== "0" || !Array.isArray(trades.data) || !trades.data.length || trades.data.length>500) return null;
+      if (trades?.code !== "0" || !Array.isArray(trades.data) || !trades.data.length || trades.data.length>500) return fail("okx_invalid_trade_response");
       const closeMs=openMs+STEP_MS, seen=new Set();
       let buy=0,sell=0,minTs=Infinity,maxTs=-Infinity,count=0;
       for(const row of trades.data){
@@ -600,7 +624,7 @@ export function createHybridVenueClient(options = {}) {
         if(row.side==="buy")buy+=size;else sell+=size;
         count++;
       }
-      if(minTs>openMs||maxTs<closeMs||Math.abs(buy+sell-cachedBar.volume)>cachedBar.volume*1e-9)return null;
+      if(minTs>openMs||maxTs<closeMs||Math.abs(buy+sell-cachedBar.volume)>cachedBar.volume*1e-9)return fail("okx_incomplete_trade_window",{min_ts:minTs,max_ts:maxTs,trade_count:count,trade_volume:buy+sell,candle_volume:cachedBar.volume});
       return {open_ms:openMs,buy_volume:buy,sell_volume:sell,trade_count:count,source:"okx_recent_trades_exact"};
     }
 

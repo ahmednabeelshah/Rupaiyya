@@ -154,3 +154,27 @@ test("Gate trade requests opt into documented microsecond timestamps",async()=>{
   const d=await c.readDirectional(market,open);
   assert.equal(d.buy_volume,2);assert.equal(d.sell_volume,3);
 });
+
+test("bulk stream plan visits every verified warm market across bounded groups",async()=>{
+  const now=100*STEP_MS+1000,latest=99*STEP_MS;
+  const markets=Array.from({length:70},(_,i)=>({exchange:"OKX",native:"M"+i+"-USDT-SWAP"}));
+  const prior=Array.from({length:24},(_,i)=>({open_ms:latest-(24-i)*STEP_MS,open:10,high:11,low:9,close:10,volume:5}));
+  const cache=new Map(markets.map(m=>["OKX:"+m.native,prior]));
+  const groups=[];
+  const c=createHybridVenueClient({candleCache:cache,verifiedStreamMarkets:markets.map(m=>"OKX:"+m.native),
+    fetcher:async()=>{throw Error("unexpected REST");},
+    streamCollector:async(ex,ms)=>{groups.push(ms.map(m=>m.native));return {reason:"complete",frames:ms.length,bytes:100,bars:new Map(ms.map(m=>[m.native,{...prior.at(-1),open_ms:latest}]))};}});
+  for(let i=0;i<3;i++){c.beginBatch(40);assert.equal(await c.prefetchClosed(markets,now),i===2);}
+  assert.deepEqual(groups.map(g=>g.length),[32,32,6]);
+  assert.equal(new Set(groups.flat()).size,70);
+  for(const m of markets)assert.equal((await c.readCandles(m,now)).at(-1).open_ms,latest);
+  assert.equal(c.metrics.OKX.stage1_requests,0);
+  assert.equal(c.metrics.OKX.stream_seeded,70);
+});
+test("Gate saturated minimum interval remains fail closed with diagnostic reason",async()=>{
+  const c=createHybridVenueClient({fetcher:async()=>new Response(JSON.stringify(Array.from({length:1000},()=>({}))))});
+  c.beginBatch(40);
+  assert.equal(await c.readDirectional({exchange:"GATE",native:"ETH_USDT"},99*STEP_MS),null);
+  assert.equal(c.metrics.GATE.directional_failure.reason,"gate_saturated_minimum_range");
+  assert.ok(c.metrics.GATE.stage2_requests<=20);
+});

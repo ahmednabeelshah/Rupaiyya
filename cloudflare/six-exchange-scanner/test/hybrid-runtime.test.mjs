@@ -66,3 +66,13 @@ test("non-Gate shortlisted markets use remaining request slots rather than wasti
   assert.equal(cycle.summary().venues.OKX.directional_unreconciled,30);
   assert.equal(cycle.summary().complete,false);
 });
+
+test("multi-group stream acquisition must finish before candle evaluation",async()=>{
+  const c=client();c.hasStreamSource=true;let calls=0;c.prefetchClosed=async()=>++calls===3;
+  const cycle=new HybridShadowCycle(c,now,DEFAULT_PARAMS,new Set(),()=>now);
+  await cycle.advance();
+  for(let i=0;i<2;i++){await cycle.advance();assert.equal(cycle.phase,"stream_prefetch");}
+  await cycle.advance();assert.equal(cycle.phase,"candles");
+  assert.equal(c.calls.filter(x=>x[0]==="candles").length,0);
+  await cycle.advance();assert.equal(c.calls.filter(x=>x[0]==="candles").length,EXCHANGES.length);
+});
