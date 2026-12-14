@@ -8,6 +8,7 @@ from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen, HTTPRedirectHandler, build_opener
 import xml.etree.ElementTree as ET
 from .engine import digest,hypotheses
+from .registry import update_registry, derivative_proposals
 
 MAX_BYTES=512*1024
 QUERIES=(
@@ -70,14 +71,16 @@ def run(fetcher=fetch):
         except Exception as exc:
             # Do not retry or expose response bodies or secret-bearing errors.
             outcomes[provider]={"status":"BLOCKED_OR_FAILED","error_type":type(exc).__name__}
-    return {"schema":"aqre-discovery-v1","date":dt.datetime.now(dt.timezone.utc).date().isoformat(),"sources":sorted(records.values(),key=lambda r:r["id"]),"providers":outcomes,"hypotheses":hypotheses(),"promotion_authorized":False}
+    return {"schema":"aqre-discovery-v1","date":dt.datetime.now(dt.timezone.utc).date().isoformat(),"sources":sorted(records.values(),key=lambda r:r["id"]),"providers":outcomes,"hypotheses":hypotheses(),"blocked_derivatives":derivative_proposals(),"promotion_authorized":False}
 def main():
     p=argparse.ArgumentParser();p.add_argument("--state",type=Path,required=True);a=p.parse_args()
     a.state.mkdir(parents=True,exist_ok=True);day=dt.datetime.now(dt.timezone.utc).date().isoformat();path=a.state/(day+".json")
     if path.exists():
+        r=json.loads(path.read_text());update_registry(a.state,r)
         print("AQRE_DAILY_ALREADY_RECORDED");return
     r=run();payload=json.dumps(r,indent=2,sort_keys=True,allow_nan=False)+"\n"
     with path.open("x") as f:f.write(payload)
     if path.read_text()!=payload:raise RuntimeError("readback mismatch")
+    update_registry(a.state,r)
     print("AQRE_DISCOVERY_REPORT",json.dumps({"date":day,"sources":len(r["sources"]),"hypotheses":len(r["hypotheses"]),"providers":r["providers"],"promotion_authorized":False}))
 if __name__=="__main__":main()
