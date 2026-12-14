@@ -2,5 +2,10 @@
   "name": "rupaiyya-six-exchange-scanner",
   "private": true,
   "type": "module",
-  "scripts": { "test": "node --test" }
+  "scripts": {
+    "test": "node --test && node scripts/live-parity-and-shadow.mjs --mode=parity",
+    "test:unit": "node --test",
+    "shadow:parity": "node scripts/live-parity-and-shadow.mjs --mode=parity",
+    "shadow:scan": "node scripts/live-parity-and-shadow.mjs --mode=shadow"
+  }
 }
