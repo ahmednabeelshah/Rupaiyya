@@ -88,7 +88,7 @@ class FakeFs:
 
         class User:
             def __init__(self, t):
-                self.t = t.setdefault("_account", {"active_signal_ids": [t["signal_id"]],
+                self.t = t.setdefault("_account", {"active_signal_ids": [t.get("signal_id") or t.get("_id")],
                                                        "active_trade_count": 1})
             def get(self, transaction=None):
                 return Snapshot(self.t, self)
@@ -102,6 +102,8 @@ class FakeFs:
         class Ref:
             def __init__(self, t):
                 self.t = t
+                self.id = t.get("_id") or t.get("signal_id")
+                self.path = f"users/test/{name}/{self.id}"
                 self.parent = type("Parent", (), {"parent": User(t)})()
             def get(self, transaction=None):
                 return Snapshot(self.t, self)
@@ -113,7 +115,7 @@ class FakeFs:
                 self.f = {}
                 self.n = 1001
             def where(self, k, op, v):
-                self.f[k] = v
+                self.f[k] = (op, v)
                 return self
             def limit(self, n):
                 self.n = n
@@ -126,11 +128,14 @@ class FakeFs:
                         pass
                     raise FailedPrecondition("The query requires an index.")
                 return iter([Snapshot(t, Ref(t)) for t in fs.trades
-                             if all(t.get(k) == v for k, v in self.f.items())][:self.n])
+                             if t.get("_collection", "user_trades") == name and all(
+                                 t.get(k) in v if op == "in" else t.get(k) == v
+                                 for k, (op, v) in self.f.items())][:self.n])
         return Q()
 
 
 class FsMod:
+    SERVER_TIMESTAMP = "server timestamp"
     ArrayRemove = staticmethod(lambda x: ("remove", x))
     Increment = staticmethod(lambda n: ("inc", n))
     transactional = staticmethod(lambda fn: fn)
@@ -197,6 +202,31 @@ class TestWrites(Base):
         self.store.mark_pending("BTCUSDT_5000000")
         self.assertEqual(self.store.heal(), 1)
         self.assertEqual(trade["_account"]["active_trade_count"], 0)
+
+    def test_all_legacy_collections_states_and_duplicate_slot(self):
+        now = datetime.datetime.now(UTC)
+        a = "BTCUSDT_5000000"
+        b = "ETHUSDT_5000001"
+        account = {"active_signal_ids": [a, b], "active_trade_count": 2}
+        self.seed(open_signal(global_status="EXPIRED", shadow_final=True, fs_pending=False,
+                              exit_price=99.8, actual_outcome_r=-0.333, closed_at=now))
+        self.seed(open_signal(b, symbol="ETHUSDT"))
+        self.fs.trades = [
+            {"signal_id": a, "status": "ACTIVE", "_account": account},
+            {"_id": a, "_collection": "user_signals", "status": "CONFIRMED", "_account": account},
+            {"signal_id": b, "status": "OPEN", "_account": account},
+        ]
+        self.assertEqual(self.store.heal(reconcile_orphans=True), 1)
+        self.assertEqual([t["status"] for t in self.fs.trades], ["CLOSED", "CLOSED", "OPEN"])
+        self.assertEqual(account["active_signal_ids"], [b])
+        self.assertEqual(account["active_trade_count"], 1)
+
+    def test_legacy_document_id_only_closes_on_future_signal(self):
+        self.seed(open_signal())
+        self.fs.trades = [{"_id": "BTCUSDT_5000000", "_collection": "user_signals", "status": "open"}]
+        scanner_5m.manage_open_signals({"BTCUSDT": 99.0})
+        self.assertEqual(self.fs.trades[0]["status"], "CLOSED")
+        self.assertEqual(self.fs.trades[0]["close_reason"], "SL_HIT")
 
     def test_terminal_mirror_remains_pending_until_trade_close(self):
         now = datetime.datetime.now(UTC)
