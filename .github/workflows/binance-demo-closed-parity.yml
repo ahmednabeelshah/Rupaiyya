@@ -1,0 +1,25 @@
+name: Binance live demo closed candle parity
+on:
+  push:
+    branches: [feat/distributed-5m-orchestration-20261214]
+    paths: ['.github/workflows/binance-demo-closed-parity.yml','cloudflare/six-exchange-scanner/scripts/binance-demo-closed-parity.mjs']
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-distributed-validation
+  cancel-in-progress: false
+jobs:
+  parity:
+    if: github.run_attempt == 1 && github.event.head_commit.message == 'Authorize one live demo closed candle parity test'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --check cloudflare/six-exchange-scanner/scripts/binance-demo-closed-parity.mjs
+      - run: node cloudflare/six-exchange-scanner/scripts/binance-demo-closed-parity.mjs
