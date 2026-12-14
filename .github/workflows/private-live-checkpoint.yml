@@ -1,3 +1,4 @@
+# Owner-authorized bounded generation 2; current Free-tier headroom verified.
 name: Private incremental live checkpoint acceptance
 on:
   push:
