@@ -64,6 +64,14 @@ jobs:
         with:
           name: fixture-strategy
       - run: node cloudflare/six-exchange-scanner/scripts/distributed-cycle.mjs verify strategies.json
+      - name: Persistent cache across independent processes (offline)
+        run: |
+          set -euo pipefail
+          cache_dir=$(mktemp -d)
+          trap 'rm -rf "$cache_dir"' EXIT
+          script=cloudflare/six-exchange-scanner/scripts/distributed-cycle.mjs
+          node "$script" fixture-cache "$cache_dir/state.json" 1797220200000
+          node "$script" fixture-cache "$cache_dir/state.json" 1797220500000
       - name: Existing scanner regression
         working-directory: cloudflare/six-exchange-scanner
         run: npm test
