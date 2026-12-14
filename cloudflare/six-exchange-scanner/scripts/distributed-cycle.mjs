@@ -16,7 +16,7 @@ function validateWindow(bars,bar){return Array.isArray(bars)&&bars.length===24&&
 function fixtureClient(ctx){
  const markets=Object.fromEntries(EXCHANGES.map(ex=>[ex,Array.from({length:3},(_,i)=>({exchange:ex,native:"TEST"+i+"USDT",base:"TEST"+i,symbol:"TEST"+i+"USDT",quote:"USDT"}))]));
  return {metrics:{fixture:true},beginBatch(){},isVenueBlocked(){return false;},async discover(ex){return markets[ex];},
- async readCandles(m){return Array.from({length:24},(_,i)=>({open_ms:ctx.bar-(23-i)*STEP_MS,open:100+i,high:102+i,low:99+i,close:101+i,volume:i===23?400:100}));},
+ async readCandles(m){return Array.from({length:24},(_,i)=>({open_ms:ctx.bar-(23-i)*STEP_MS,open:100+i,high:101.5+i,low:99.5+i,close:101+i,volume:i===23?400:100}));},
  async readDirectional(m,bar){return {open_ms:bar,buy_volume:300,sell_volume:100};},
  async readQuote(){return {price:124,ts:ctx.now};}};
 }
@@ -51,7 +51,7 @@ export function processStrategies(snapshot){
   }
   return {ex:v.ex,ok:v.ok,blocked:v.blocked,eligible:v.eligible,paused:v.paused||0,targeted:v.rows.length,scanned,shortlist};
  });
- return {ctx,source_hash:hash(snapshot),results,acquisition_metrics:snapshot.metrics,acquisition_resources:snapshot.resources};
+ return {ctx,source_hash:hash(snapshot),results,acquisition_metrics:structuredClone(snapshot.metrics),acquisition_resources:snapshot.resources};
 }
 export async function verify(processed,c=client(processed.ctx)){
  const {ctx,results}=processed;validateContext(ctx);c.beginBatch(budget.verify);
@@ -89,9 +89,10 @@ async function main(){
   assert(process.env.GITHUB_ACTIONS==="true"&&process.env.GITHUB_RUN_ATTEMPT==="1","bounded runner only");
   const now=Date.now(),bar=latest(now),ctx={now,bar,deadline:bar+2*STEP_MS,fixture:false,paused:[]};
   if(ctx.deadline-now<120000){console.log("DISTRIBUTED_LIVE_SKIP insufficient bucket time");return;}
-  const snapshot=await measured(()=>acquire(ctx));
+  const c=client(ctx);
+  const snapshot=await measured(()=>acquire(ctx,c));
   const processed=await measured(()=>processStrategies(snapshot));
-  const report=await measured(()=>verify(processed));
+  const report=await measured(()=>verify(processed,c));
   console.log("DISTRIBUTED_LIVE_REPORT "+JSON.stringify(report));
  }else throw Error("unknown stage");
 }
