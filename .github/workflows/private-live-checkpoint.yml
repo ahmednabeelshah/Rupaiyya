@@ -8,6 +8,8 @@ permissions:
 concurrency:
   group: rupaiyya-distributed-validation
   cancel-in-progress: false
+env:
+  SCANNER_VALIDATION_GENERATION: '1'
 jobs:
   regression:
     runs-on: ubuntu-latest
@@ -16,90 +18,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: node --test cloudflare/six-exchange-scanner/test/incremental-checkpoint.test.mjs cloudflare/six-exchange-scanner/test/checkpoint-recovery.test.mjs cloudflare/six-exchange-scanner/test/distributed-cycle.test.mjs cloudflare/six-exchange-scanner/test/scoped-postgres.test.mjs cloudflare/six-exchange-scanner/test/checkpoint-live-seed.test.mjs
-  pooler-preflight:
-    if: github.run_attempt == 1 && github.event.head_commit.message == 'Verify scoped Session pooler compatibility once'
-    needs: regression
-    runs-on: ubuntu-latest
-    environment: scanner-checkpoint-validation
-    timeout-minutes: 3
-    env:
-      PGHOST: ${{ vars.SCANNER_CHECKPOINT_PGHOST }}
-      SCANNER_CHECKPOINT_PROJECT_REF: ${{ vars.SCANNER_CHECKPOINT_PROJECT_REF }}
-      PGPORT: ${{ vars.SCANNER_CHECKPOINT_PGPORT }}
-      PGDATABASE: postgres
-      PGSSLMODE: verify-full
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Read-only Session pooler authentication
-        env:
-          CA: ${{ secrets.SCANNER_CHECKPOINT_CA }}
-          WRITER_PASSWORD: ${{ secrets.SCANNER_CHECKPOINT_JOURNAL_PASSWORD }}
-          RECOVERY_PASSWORD: ${{ secrets.SCANNER_CHECKPOINT_RECOVERY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          umask 077
-          d="$(mktemp -d)"
-          trap 'rm -rf -- "$d"' EXIT
-          export PGSSLROOTCERT="$d/ca.pem"
-          test -n "$CA" && test -n "$WRITER_PASSWORD" && test -n "$RECOVERY_PASSWORD"
-          printf '%s\n' "$CA" > "$PGSSLROOTCERT"
-          command -v psql >/dev/null
-          node -e 'if(!/^aws-.*\.pooler\.supabase\.com$/.test(process.env.PGHOST||""))process.exit(1)'
-          # Fresh one-shot probe: read-only transaction, no payload or credential output.
-          node --input-type=module <<'NODE'
-          import {execFileSync} from 'node:child_process';
-          import {scopedPgEnv} from './cloudflare/six-exchange-scanner/scripts/scoped-postgres.mjs';
-          const journal = 'scanner_checkpoint_v1.journal';
-          const append = 'scanner_checkpoint_v1.append_journal(text,bigint,bigint,text,text,text,text,bytea)';
-          const sql = `begin read only;
-          select json_build_object(
-            'identity',current_user=session_user,'role',current_user,
-            'safe_role',(select rolcanlogin and not rolsuper and not rolbypassrls and not rolcreaterole and not rolcreatedb and not rolreplication and not rolinherit from pg_roles where rolname=current_user),
-            'rls',(select relrowsecurity from pg_class where oid='${journal}'::regclass),
-            'metadata',has_column_privilege('${journal}','revision','SELECT') and has_column_privilege('${journal}','bar','SELECT') and has_column_privilege('${journal}','result_digest','SELECT'),
-            'payload_read',has_column_privilege('${journal}','packed','SELECT'),
-            'insert',has_table_privilege('${journal}','INSERT'),
-            'delete',has_table_privilege('${journal}','DELETE'),
-            'update',has_any_column_privilege('${journal}','UPDATE'),
-            'append',has_function_privilege('${append}','EXECUTE'),
-            'production_denied',not exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname in ('public','auth','storage') and c.relkind in ('r','p','v','m','f') and (has_table_privilege(c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') or has_any_column_privilege(c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))),
-            'empty',not exists(select revision from ${journal} where mode='live'),
-            'fixture_hidden',not exists(select revision from ${journal} where mode='fixture'));
-          rollback;`;
-          for (const [role,password,writer] of [
-            ['scanner_checkpoint_journal_writer_v1',process.env.WRITER_PASSWORD,true],
-            ['scanner_checkpoint_live_runner_v1',process.env.RECOVERY_PASSWORD,false]
-          ]) {
-            let env, raw;
-            try { env=scopedPgEnv(role,{...process.env,PGUSER:role,PGPASSWORD:password}); }
-            catch { console.error('Scoped configuration rejected'); process.exit(1); }
-            try {
-              raw=execFileSync('psql',['-X','-w','-q','-A','-t','-v','ON_ERROR_STOP=1'],{input:sql,env,encoding:'utf8',timeout:30000,maxBuffer:65536,stdio:['pipe','pipe','pipe']});
-            } catch(e) {
-              const s=String(e.stderr||'');
-              const category=/certificate|ssl|tls/i.test(s)?'TLS':/password authentication|authentication failed|tenant or user not found|invalid password/i.test(s)?'authentication':/permission denied/i.test(s)?'permission':/timeout|timed out|could not connect|could not translate host/i.test(s)?'connectivity':'query or connection';
-              console.error((writer?'Writer':'Reader')+' preflight refused: '+category); process.exit(1);
-            }
-            let v; try {v=JSON.parse(raw);} catch {console.error('Invalid preflight response');process.exit(1);}
-            if (!(v.identity && v.role===role && v.safe_role && v.rls && v.metadata && v.production_denied && v.empty && v.fixture_hidden && v.payload_read===!writer && v.insert===writer && v.delete===writer && v.update===false && v.append===writer)) {
-              console.error((writer?'Writer':'Reader')+' scoped permission or empty-journal check failed');process.exit(1);
-            }
-            console.log((writer?'Writer':'Reader')+' verify-full TLS connection, scoped identity, permissions, RLS and empty live journal passed');
-          }
-          NODE
-          echo 'Scoped Session pooler TLS and role checks passed; no writes or acquisition'
-  # One-shot owner-authorized validation: usage screenshot 2.12/5 GB uncached, 0 GB overage, 2026-12-14; no recurring schedule.
   seed:
-    if: github.run_attempt == 1 && github.event.head_commit.message == 'Authorize private incremental checkpoint acceptance once'
+    if: github.run_attempt == 1 && github.event.head_commit.message == 'Authorize private validation generation 1 once'
     needs: regression
     runs-on: ubuntu-latest
     environment: scanner-checkpoint-validation
@@ -118,6 +43,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -149,7 +75,7 @@ jobs:
           env -u PGPASSWORD timeout 430s node cloudflare/six-exchange-scanner/scripts/distributed-cycle.mjs live "$d/state.json"
           test -f "$d/state.json"
           node cloudflare/six-exchange-scanner/scripts/journal-acceptance.mjs seed "$d/state.json" | tee "$d/seed.json"
-          node -e 'const x=require(process.argv[1]);if(x.status!=="persisted"||x.revision!==1||x.publish_enabled!==false)process.exit(1);console.log("bar="+x.bar+"\nwindows="+x.windows+"\ndigest="+x.digest)' "$d/seed.json" >> "$GITHUB_OUTPUT"
+          node -e 'const x=require(process.argv[1]);if(x.generation!==Number(process.env.SCANNER_VALIDATION_GENERATION)||x.status!=="persisted"||x.revision!==1||x.publish_enabled!==false)process.exit(1);console.log("bar="+x.bar+"\nwindows="+x.windows+"\ndigest="+x.digest)' "$d/seed.json" >> "$GITHUB_OUTPUT"
   recover-next:
     if: github.run_attempt == 1
     needs: seed
@@ -173,6 +99,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -191,11 +118,11 @@ jobs:
           d="$(mktemp -d)"
           trap 'rm -rf -- "$d" "$PGSSLROOTCERT"' EXIT
           node cloudflare/six-exchange-scanner/scripts/journal-acceptance.mjs recover 1 "$EXPECTED_BAR" "$d/state.json" | tee "$d/recovery.json"
-          node -e 'const x=require(process.argv[1]);if(x.status!=="recovered"||x.revision!==1||x.windows!==Number(process.env.EXPECTED_WINDOWS)||x.digest!==process.env.EXPECTED_DIGEST||x.publish_enabled!==false)process.exit(1)' "$d/recovery.json"
+          node -e 'const x=require(process.argv[1]);if(x.generation!==Number(process.env.SCANNER_VALIDATION_GENERATION)||x.status!=="recovered"||x.revision!==1||x.windows!==Number(process.env.EXPECTED_WINDOWS)||x.digest!==process.env.EXPECTED_DIGEST||x.publish_enabled!==false)process.exit(1)' "$d/recovery.json"
           cp "$d/state.json" "$d/prior.json"
           env -u PGPASSWORD -u CA -u WRITER_PASSWORD timeout 430s node cloudflare/six-exchange-scanner/scripts/distributed-cycle.mjs live-next "$d/state.json" "$EXPECTED_BAR"
           PGUSER=scanner_checkpoint_journal_writer_v1 PGPASSWORD="$WRITER_PASSWORD" node cloudflare/six-exchange-scanner/scripts/journal-acceptance.mjs advance "$d/state.json" "$d/prior.json" | tee "$d/advance.json"
-          node -e 'const x=require(process.argv[1]);if(x.status!=="persisted"||x.revision!==2||x.kind!=="delta"||x.bar!==Number(process.env.EXPECTED_BAR)+300000||x.publish_enabled!==false)process.exit(1);console.log("bar="+x.bar+"\ndigest="+x.digest)' "$d/advance.json" >> "$GITHUB_OUTPUT"
+          node -e 'const x=require(process.argv[1]);if(x.generation!==Number(process.env.SCANNER_VALIDATION_GENERATION)||x.status!=="persisted"||x.revision!==2||x.kind!=="delta"||x.bar!==Number(process.env.EXPECTED_BAR)+300000||x.publish_enabled!==false)process.exit(1);console.log("bar="+x.bar+"\ndigest="+x.digest)' "$d/advance.json" >> "$GITHUB_OUTPUT"
 
   verify-durable-delta:
     if: github.run_attempt == 1
@@ -216,6 +143,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -232,4 +160,4 @@ jobs:
           test -n "$CA" && test -n "$PGPASSWORD"
           printf '%s\n' "$CA" > "$PGSSLROOTCERT"
           node cloudflare/six-exchange-scanner/scripts/journal-acceptance.mjs recover 2 "$EXPECTED_BAR" "$d/state.json" | tee "$d/report.json"
-          node -e 'const x=require(process.argv[1]);if(x.status!=="recovered"||x.revision!==2||x.digest!==process.env.EXPECTED_DIGEST||x.publish_enabled!==false)process.exit(1)' "$d/report.json"
+          node -e 'const x=require(process.argv[1]);if(x.generation!==Number(process.env.SCANNER_VALIDATION_GENERATION)||x.status!=="recovered"||x.revision!==2||x.digest!==process.env.EXPECTED_DIGEST||x.publish_enabled!==false)process.exit(1)' "$d/report.json"

@@ -73,3 +73,16 @@ test("incompressible new history refuses before writing and retains prior checkp
  assert.equal(writes,0);
  assert.deepEqual(applyFrame(makeFrame({mode:"fixture",revision:1,next:a})),a);
 });
+
+test("generation transport selects exact generation and restricts writer and reader",async()=>{
+ const env={PGUSER:"scanner_checkpoint_live_runner_v1",PGHOST:"db.example.supabase.co",PGDATABASE:"postgres",PGSSLMODE:"verify-full",PGSSLROOTCERT:"/ca",PGPASSWORD:"test-only"};
+ const query=(role,data,check)=>(cmd,args,opts)=>{check(opts.input);return JSON.stringify({current_user:role,session_user:role,data})};
+ const r=postgresJournal({mode:"live",access:"read",generation:1,env,execute:query(env.PGUSER,[],sql=>{assert.match(sql,/validation_journal where generation=1 and revision>0/);assert.doesNotMatch(sql,/append_journal\(/)})});
+ assert.deepEqual(await r.read("live",0),[]);
+ await assert.rejects(()=>r.read("fixture",0),/scope/);
+ assert.throws(()=>postgresJournal({mode:"live",access:"read",generation:5,env}),/generation/);
+ const writer="scanner_checkpoint_journal_writer_v1";
+ const w=postgresJournal({mode:"live",access:"write",generation:2,env:{...env,PGUSER:writer},execute:query(writer,1,sql=>{assert.match(sql,/insert into scanner_checkpoint_v1.validation_journal/);assert.match(sql,/select 2,1,/);assert.doesNotMatch(sql,/delete from|update /i)})});
+ const f=makeFrame({mode:"live",revision:1,next:fixture(6,0,"live")});assert.equal(await w.append(f),1);
+ await assert.rejects(()=>w.read("live",0),/scope/);
+});

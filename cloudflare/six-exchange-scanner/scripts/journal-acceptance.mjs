@@ -21,9 +21,12 @@ const allowed=new Map([
 try{
  const [op,...args]=process.argv.slice(2),mode="live";
  const access=["reader-preflight","recover"].includes(op)?"read":"write";
- const store=postgresJournal({mode,access});
+ const generation=Number(process.env.SCANNER_VALIDATION_GENERATION);
+ assert(Number.isSafeInteger(generation)&&generation>=1&&generation<=4,"generation required");
+ const store=postgresJournal({mode,access,generation});
  let out;
  if(op==="writer-preflight"||op==="reader-preflight"){
+  await store.preflight();
   assert(await store.head()===null,"journal already exists");out={status:"empty"};
  }else if(op==="seed"||op==="advance"){
   stage="load";
@@ -47,7 +50,7 @@ try{
   writeFileSync(path,value.raw,{mode:0o600,flag:"wx",flush:true});
   out={status:"recovered",revision:value.revision,transferred_bytes:value.transferred,...m};
  }else throw Error("invalid operation");
- console.log(JSON.stringify({...out,publish_enabled:false}));
+ console.log(JSON.stringify({...out,generation,publish_enabled:false}));
 }catch(e){
  const reason=allowed.get(e?.message)??"validation-or-configuration";
  const report={stage,reason,publish_enabled:false};
