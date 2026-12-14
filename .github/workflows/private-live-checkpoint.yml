@@ -9,7 +9,7 @@ concurrency:
   group: rupaiyya-distributed-validation
   cancel-in-progress: false
 env:
-  SCANNER_VALIDATION_GENERATION: '1'
+  SCANNER_VALIDATION_GENERATION: '2'
 jobs:
   regression:
     runs-on: ubuntu-latest
@@ -24,7 +24,7 @@ jobs:
           node-version: 22
       - run: node --test cloudflare/six-exchange-scanner/test/incremental-checkpoint.test.mjs cloudflare/six-exchange-scanner/test/checkpoint-recovery.test.mjs cloudflare/six-exchange-scanner/test/distributed-cycle.test.mjs cloudflare/six-exchange-scanner/test/scoped-postgres.test.mjs cloudflare/six-exchange-scanner/test/checkpoint-live-seed.test.mjs
   seed:
-    if: github.run_attempt == 1 && github.event.head_commit.message == 'Authorize private validation generation 1 once'
+    if: github.run_attempt == 1 && github.event.head_commit.message == 'Authorize private validation generation 2 once'
     needs: regression
     runs-on: ubuntu-latest
     environment: scanner-checkpoint-validation
