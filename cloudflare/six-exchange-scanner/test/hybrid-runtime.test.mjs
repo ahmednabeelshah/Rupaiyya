@@ -53,3 +53,16 @@ test("unreconciled directional volume cannot complete a scan",async()=>{
   assert.equal(cycle.summary().venues.BINANCE.directional_unreconciled,1);
   assert.equal(cycle.summary().ranked_deduped,0);
 });
+
+test("non-Gate shortlisted markets use remaining request slots rather than wasting alarms",async()=>{
+  const c=client();
+  const cycle=new HybridShadowCycle(c,now,DEFAULT_PARAMS,new Set(),()=>now);
+  cycle.phase="directional";
+  cycle.shortlist=Array.from({length:30},(_,i)=>({market:market("OKX","M"+i),bar_open_ms:cycle.latestOpen,volume:100}));
+  // Deliberately unreconciled results consume one request each, no quotes.
+  c.readDirectional=async(m,open)=>{await c.readCandles(m);return {open_ms:open,buy_volume:1,sell_volume:1};};
+  await cycle.advance();
+  assert.equal(cycle.directionalCursor,30);
+  assert.equal(cycle.summary().venues.OKX.directional_unreconciled,30);
+  assert.equal(cycle.summary().complete,false);
+});
