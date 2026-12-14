@@ -118,8 +118,14 @@ function normalizeBitgetV3Contracts(raw) {
 }
 
 function gateTradeTime(row) {
-  if(row?.create_time_ms!=null)return Number(row.create_time_ms);
+  // Gate REST returns create_time_ms as fractional Unix seconds in live responses
+  // (run 49200380438), while other payloads use integer epoch milliseconds.
   if(row?.create_time_us!=null)return Number(row.create_time_us)/1000;
+  if(row?.create_time_ms!=null){
+    const raw=Number(row.create_time_ms);
+    if(!Number.isFinite(raw)||raw<=0)return NaN;
+    return raw>=1e9&&raw<1e10?Math.round(raw*1000):raw;
+  }
   return row?.create_time!=null?Number(row.create_time)*1000:NaN;
 }
 export function createHybridVenueClient(options = {}) {
