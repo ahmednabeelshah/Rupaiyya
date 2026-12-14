@@ -1,7 +1,10 @@
 import test from "node:test";
+import {mkdtempSync,rmSync,readFileSync,writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import assert from "node:assert/strict";
 import {EXCHANGES,STEP_MS} from "../src/core.mjs";
-import {processStrategies,verify} from "../scripts/distributed-cycle.mjs";
+import {processStrategies,verify,withCycleCache} from "../scripts/distributed-cycle.mjs";
 const now=1797220200000,bar=now-STEP_MS;
 function snapshot(offset=0){
  const ctx={now:now+offset,bar:bar+offset,deadline:bar+offset+2*STEP_MS,fixture:true,paused:[]};
@@ -31,5 +34,32 @@ test("blocked venue receives no verification calls",async()=>{
 });
 test("partial directional volume and stale quote are rejected",async()=>{
  const c={metrics:{},beginBatch(){},isVenueBlocked(){return false},async readDirectional(m,b){return {open_ms:b,buy_volume:300,sell_volume:m.exchange===EXCHANGES[0]?99:100}},async readQuote(){return {price:124,ts:now-31000}}};
- const r=await verify(processStrategies(snapshot()),c);assert.equal(r.complete,false);assert.equal(r.ranked,0);assert.equal(r.venues[0].missing,1);
+ const r=await verify(processStrategies(snapshot()),c);assert.equal(r.complete,false);assert.equal(r.ranked,1);assert.equal(r.top.quote_accepted,false);assert.equal(r.venues[0].missing,1);
+});
+
+test("durable cache survives separate opens, rejects replay and corrupted data",async()=>{
+ const dir=mkdtempSync(join(tmpdir(),"distributed-cache-")),path=join(dir,"state.json");
+ try{
+  const run=async offset=>{
+   const state=snapshot(offset);
+   return withCycleCache(state.ctx,path,async(c,cache)=>{
+    assert.equal(cache.size,offset===0?0:6);
+    return {snapshot:state,report:await verify(processStrategies(state),c)};
+   });
+  };
+  const first=await run(0);assert.equal(first.cache.saved,6);assert.equal(first.cache.restored,0);
+  const second=await run(STEP_MS);assert.equal(second.cache.restored,6);assert.equal(second.cache.previous_bar,bar);
+  await assert.rejects(run(STEP_MS),/duplicate or out-of-order/);
+  const old=JSON.parse(readFileSync(path,"utf8"));old.payload.rows[0].bars[0].volume++;
+  writeFileSync(path,JSON.stringify(old));
+  await assert.rejects(run(2*STEP_MS),/digest mismatch/);
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
+test("ranking precedes quote and never falls back to another market",async()=>{
+ const s=snapshot();
+ for(const v of s.venues){v.rows[0].market.base=v.ex;v.rows[0].market.native=v.ex+"USDT";}
+ const quotes=[];
+ const c={metrics:{},beginBatch(){},isVenueBlocked(){return false},async readDirectional(m,b){return {open_ms:b,buy_volume:m.exchange==="BINANCE"?360:300,sell_volume:m.exchange==="BINANCE"?40:100}},async readQuote(m){quotes.push(m.exchange);return {price:124,ts:now+6000}}};
+ const r=await verify(processStrategies(s),c);
+ assert.deepEqual(quotes,["BINANCE"]);assert.equal(r.ranked,6);assert.equal(r.top.quote_accepted,false);assert.equal(r.publish_enabled,false);
 });
