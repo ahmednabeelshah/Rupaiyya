@@ -33,6 +33,7 @@ jobs:
       bar: ${{ steps.seed.outputs.bar }}
       windows: ${{ steps.seed.outputs.windows }}
       digest: ${{ steps.seed.outputs.digest }}
+      packed: ${{ steps.seed.outputs.packed }}
     env:
       PGHOST: ${{ vars.SCANNER_CHECKPOINT_PGHOST }}
       SCANNER_CHECKPOINT_PROJECT_REF: ${{ vars.SCANNER_CHECKPOINT_PROJECT_REF }}
@@ -75,13 +76,14 @@ jobs:
           env -u PGPASSWORD timeout 430s node cloudflare/six-exchange-scanner/scripts/distributed-cycle.mjs live "$d/state.json"
           test -f "$d/state.json"
           node cloudflare/six-exchange-scanner/scripts/journal-acceptance.mjs seed "$d/state.json" | tee "$d/seed.json"
-          node -e 'const x=require(process.argv[1]);if(x.generation!==Number(process.env.SCANNER_VALIDATION_GENERATION)||x.status!=="persisted"||x.revision!==1||x.publish_enabled!==false)process.exit(1);console.log("bar="+x.bar+"\nwindows="+x.windows+"\ndigest="+x.digest)' "$d/seed.json" >> "$GITHUB_OUTPUT"
+          node -e 'const x=require(process.argv[1]);if(x.generation!==Number(process.env.SCANNER_VALIDATION_GENERATION)||x.status!=="persisted"||x.revision!==1||!Number.isSafeInteger(x.packed_bytes)||x.packed_bytes<1||x.packed_bytes>2097152||x.publish_enabled!==false)process.exit(1);console.log("bar="+x.bar+"\nwindows="+x.windows+"\ndigest="+x.digest+"\npacked="+x.packed_bytes)' "$d/seed.json" >> "$GITHUB_OUTPUT"
   recover-next:
     if: github.run_attempt == 1
     needs: seed
     outputs:
       bar: ${{ steps.advance.outputs.bar }}
       digest: ${{ steps.advance.outputs.digest }}
+      packed: ${{ steps.advance.outputs.packed }}
     runs-on: ubuntu-latest
     environment: scanner-checkpoint-validation
     timeout-minutes: 10
@@ -94,6 +96,7 @@ jobs:
       PGUSER: scanner_checkpoint_live_runner_v1
       EXPECTED_BAR: ${{ needs.seed.outputs.bar }}
       EXPECTED_WINDOWS: ${{ needs.seed.outputs.windows }}
+      EXPECTED_PACKED: ${{ needs.seed.outputs.packed }}
       EXPECTED_DIGEST: ${{ needs.seed.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
@@ -118,15 +121,15 @@ jobs:
           d="$(mktemp -d)"
           trap 'rm -rf -- "$d" "$PGSSLROOTCERT"' EXIT
           node cloudflare/six-exchange-scanner/scripts/journal-acceptance.mjs recover 1 "$EXPECTED_BAR" "$d/state.json" | tee "$d/recovery.json"
-          node -e 'const x=require(process.argv[1]);if(x.generation!==Number(process.env.SCANNER_VALIDATION_GENERATION)||x.status!=="recovered"||x.revision!==1||x.windows!==Number(process.env.EXPECTED_WINDOWS)||x.digest!==process.env.EXPECTED_DIGEST||x.publish_enabled!==false)process.exit(1)' "$d/recovery.json"
+          node -e 'const x=require(process.argv[1]);if(x.generation!==Number(process.env.SCANNER_VALIDATION_GENERATION)||x.status!=="recovered"||x.revision!==1||x.windows!==Number(process.env.EXPECTED_WINDOWS)||x.transferred_bytes!==Number(process.env.EXPECTED_PACKED)||x.digest!==process.env.EXPECTED_DIGEST||x.publish_enabled!==false)process.exit(1)' "$d/recovery.json"
           cp "$d/state.json" "$d/prior.json"
           env -u PGPASSWORD -u CA -u WRITER_PASSWORD timeout 430s node cloudflare/six-exchange-scanner/scripts/distributed-cycle.mjs live-next "$d/state.json" "$EXPECTED_BAR"
           PGUSER=scanner_checkpoint_journal_writer_v1 PGPASSWORD="$WRITER_PASSWORD" node cloudflare/six-exchange-scanner/scripts/journal-acceptance.mjs advance "$d/state.json" "$d/prior.json" | tee "$d/advance.json"
-          node -e 'const x=require(process.argv[1]);if(x.generation!==Number(process.env.SCANNER_VALIDATION_GENERATION)||x.status!=="persisted"||x.revision!==2||x.kind!=="delta"||x.bar!==Number(process.env.EXPECTED_BAR)+300000||x.publish_enabled!==false)process.exit(1);console.log("bar="+x.bar+"\ndigest="+x.digest)' "$d/advance.json" >> "$GITHUB_OUTPUT"
+          node -e 'const x=require(process.argv[1]);if(x.generation!==Number(process.env.SCANNER_VALIDATION_GENERATION)||x.status!=="persisted"||x.revision!==2||x.kind!=="delta"||!Number.isSafeInteger(x.packed_bytes)||x.packed_bytes<1||x.packed_bytes>131072||x.bar!==Number(process.env.EXPECTED_BAR)+300000||x.publish_enabled!==false)process.exit(1);console.log("bar="+x.bar+"\ndigest="+x.digest+"\npacked="+x.packed_bytes)' "$d/advance.json" >> "$GITHUB_OUTPUT"
 
   verify-durable-delta:
     if: github.run_attempt == 1
-    needs: recover-next
+    needs: [seed, recover-next]
     runs-on: ubuntu-latest
     environment: scanner-checkpoint-validation
     timeout-minutes: 3
@@ -139,6 +142,8 @@ jobs:
       PGUSER: scanner_checkpoint_live_runner_v1
       EXPECTED_BAR: ${{ needs.recover-next.outputs.bar }}
       EXPECTED_DIGEST: ${{ needs.recover-next.outputs.digest }}
+      EXPECTED_SEED_PACKED: ${{ needs.seed.outputs.packed }}
+      EXPECTED_DELTA_PACKED: ${{ needs.recover-next.outputs.packed }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -160,4 +165,4 @@ jobs:
           test -n "$CA" && test -n "$PGPASSWORD"
           printf '%s\n' "$CA" > "$PGSSLROOTCERT"
           node cloudflare/six-exchange-scanner/scripts/journal-acceptance.mjs recover 2 "$EXPECTED_BAR" "$d/state.json" | tee "$d/report.json"
-          node -e 'const x=require(process.argv[1]);if(x.generation!==Number(process.env.SCANNER_VALIDATION_GENERATION)||x.status!=="recovered"||x.revision!==2||x.digest!==process.env.EXPECTED_DIGEST||x.publish_enabled!==false)process.exit(1)' "$d/report.json"
+          node -e 'const x=require(process.argv[1]);if(x.generation!==Number(process.env.SCANNER_VALIDATION_GENERATION)||x.status!=="recovered"||x.revision!==2||x.transferred_bytes!==Number(process.env.EXPECTED_SEED_PACKED)+Number(process.env.EXPECTED_DELTA_PACKED)||x.digest!==process.env.EXPECTED_DIGEST||x.publish_enabled!==false)process.exit(1)' "$d/report.json"
