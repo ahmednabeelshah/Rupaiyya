@@ -7,7 +7,89 @@ const assert=(x,m)=>{if(!x)throw Error(m)};
 const hash=b=>createHash("sha256").update(b).digest("hex");
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 // Explicit alternate delta envelope; legacy gzip snapshots/deltas remain readable.
-const BR_MAGIC=Buffer.from("RBD2");
+const BR_MAGIC=Buffer.from("RBD2"),BR3_MAGIC=Buffer.from("RBD3");
+// Exact numeric transform: decimal integer ticks only when conversion roundtrips.
+// Unknown keys, atypical precision, unsafe integers and noncanonical layouts use
+// the literal candle unchanged. No quantization or floating-point subtraction.
+const layouts=[
+ ["open_ms","open","high","low","close","volume"],
+ ["open_ms","open","high","low","close","volume","quote_volume"],
+ ["open_ms","open","high","low","close","volume","base_volume","quote_volume"]
+];
+const keysEqual=(o,keys)=>same(Object.keys(o),keys);
+function decimalParts(n){
+ if(!Number.isFinite(n)||n<=0)return null;
+ const m=/^(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/.exec(String(n));
+ return m?{digits:m[1]+(m[2]??""),scale:(m[2]?.length??0)-Number(m[3]??0)}:null;
+}
+const fromTicks=(n,scale)=>Number(String(n)+"e"+(-scale));
+function ticks(n,scale){
+ const p=decimalParts(n);if(!p)return null;
+ const v=Number(p.digits+"e"+(scale-p.scale));
+ return Number.isSafeInteger(v)&&fromTicks(v,scale)===n?v:null;
+}
+function encodeCandle(b,ts,ref){
+ const layout=layouts.findIndex(keys=>keysEqual(b,keys));
+ if(layout<0||b.open_ms!==ts)return b;
+ const prices=[b.open,b.high,b.low,b.close],parts=prices.map(decimalParts);
+ const reference=ref===null?null:decimalParts(ref);
+ if(parts.some(x=>!x)||(ref!==null&&!reference))return b;
+ const scale=Math.max(0,...parts.map(x=>x.scale),reference?.scale??0);
+ if(scale>18)return b;
+ const q=prices.map(n=>ticks(n,scale)),origin=ref===null?0:ticks(ref,scale);
+ if(q.some(x=>x===null)||origin===null)return b;
+ const diffs=[q[0]-origin,q[1]-q[0],q[2]-q[0],q[3]-q[0]];
+ if(!diffs.every(Number.isSafeInteger))return b;
+ const code=[layout,scale,...diffs,...layouts[layout].slice(5).map(k=>b[k])];
+ return same(decodeCandle(code,ts,ref),b)?code:b;
+}
+function decodeCandle(code,ts,ref){
+ if(!Array.isArray(code)){assert(code&&typeof code==="object","literal candle");return code;}
+ const [layout,scale,d0,d1,d2,d3,...rest]=code;
+ assert(Number.isSafeInteger(layout)&&layout>=0&&layout<layouts.length&&Number.isSafeInteger(scale)&&scale>=0&&scale<=18&&[d0,d1,d2,d3].every(Number.isSafeInteger)&&rest.length===layouts[layout].length-5,"compact candle");
+ const origin=ref===null?0:ticks(ref,scale);
+ assert(origin!==null,"compact reference");
+ const open=origin+d0,values=[open,open+d1,open+d2,open+d3];
+ assert(values.every(n=>Number.isSafeInteger(n)&&n>0),"compact price");
+ const out={open_ms:ts,open:fromTicks(values[0],scale),high:fromTicks(values[1],scale),low:fromTicks(values[2],scale),close:fromTicks(values[3],scale)};
+ for(let j=0;j<rest.length;j++)out[layouts[layout][5+j]]=rest[j];
+ return out;
+}
+function compactOps(ops,prior,bar){
+ return ops.map(op=>{
+  if(op[0]===null){
+   const r=op[1];
+   if(!keysEqual(r,["market","bars"]))return op;
+   return [null,r.market,r.bars.map((b,j)=>encodeCandle(b,bar-(23-j)*STEP,j===0?null:r.bars[j-1].close))];
+  }
+  const old=prior.rows[op[0]],last=encodeCandle(op[1],bar,old.bars[23].close);
+  if(op.length===2)return [op[0],last];
+  return [op[0],last,op[2].map(([j,b])=>[j,encodeCandle(b,bar-(23-j)*STEP,old.bars[j+1].close)]),op[3]];
+ });
+}
+function expandOps(ops,prior,bar){
+ return ops.map(op=>{
+  assert(Array.isArray(op),"compact operation");
+  if(op[0]===null){
+   if(op.length===2)return op;
+   assert(op.length===3&&Array.isArray(op[2])&&op[2].length===24,"compact replacement");
+   const bars=[];
+   for(let j=0;j<24;j++)bars.push(decodeCandle(op[2][j],bar-(23-j)*STEP,j===0?null:bars[j-1].close));
+   return [null,{market:op[1],bars}];
+  }
+  const i=op[0];assert(Number.isSafeInteger(i)&&i>=0&&i<prior.rows.length&&(op.length===2||op.length===4),"compact index");
+  const old=prior.rows[i],last=decodeCandle(op[1],bar,old.bars[23].close);
+  if(op.length===2)return [i,last];
+  assert(Array.isArray(op[2])&&op[2].length<=23,"compact patch");
+  return [i,last,op[2].map(c=>{
+   assert(Array.isArray(c)&&c.length===2&&Number.isSafeInteger(c[0])&&c[0]>=0&&c[0]<23,"compact patch index");
+   const j=c[0];return [j,decodeCandle(c[1],bar-(23-j)*STEP,old.bars[j+1].close)];
+  }),op[3]];
+ });
+}
+function br(raw,magic,quality){
+ return Buffer.concat([magic,brotliCompressSync(raw,{params:{[constants.BROTLI_PARAM_QUALITY]:quality}})]);
+}
 const capped=(packed,kind)=>packed.length<=(kind==="snapshot"?SNAPSHOT_MAX:DELTA_MAX);
 function packDelta(raw,prior,p,old){
  const legacy=gzipSync(raw);
@@ -28,8 +110,16 @@ function packDelta(raw,prior,p,old){
   return same(reconstructed,r)&&JSON.stringify(patch).length<JSON.stringify([null,r]).length?patch:[null,r];
  });
  const sparse=Buffer.from(JSON.stringify({version:2,bar:p.bar,ops}));
- const candidates=[legacy,gzipSync(sparse,{level:9}),Buffer.concat([BR_MAGIC,brotliCompressSync(sparse,{params:{[constants.BROTLI_PARAM_QUALITY]:5}})])];
- return candidates.reduce((a,b)=>b.length<a.length?b:a);
+ const candidates=[legacy,gzipSync(sparse,{level:9}),br(sparse,BR_MAGIC,5)];
+ let best=candidates.reduce((a,b)=>b.length<a.length?b:a);
+ if(capped(best,"delta"))return best;
+ // Escalation is bounded by input size and quality; no unbounded search.
+ // Keep the smallest exact candidate, preserve prior readers for v1/v2.
+ if(sparse.length>8*1024*1024)return best;
+ const compact=Buffer.from(JSON.stringify({version:3,bar:p.bar,ops:compactOps(ops,prior,p.bar)}));
+ const stronger=[br(sparse,BR_MAGIC,9),br(compact,BR3_MAGIC,5),br(compact,BR3_MAGIC,9)];
+ best=[best,...stronger].reduce((a,b)=>b.length<a.length?b:a);
+ return best;
 }
 const key=r=>r.market.exchange+":"+r.market.native;
 const modeOk=m=>m==="fixture"||m==="live";
@@ -72,7 +162,7 @@ export function makeFrame({mode,revision:rev,previous=null,next}){
 export function applyFrame(frame,previous=null){
  assert(modeOk(frame.mode)&&frame.kind===frameKind(frame.revision)&&Number.isSafeInteger(frame.bar)&&frame.bar>0&&frame.bar%STEP===0,"frame metadata");
  assert(Buffer.isBuffer(frame.packed)&&frame.packed.length>0&&frame.packed.length<=(frame.kind==="snapshot"?SNAPSHOT_MAX:DELTA_MAX)&&hash(frame.packed)===frame.packed_digest,"frame digest or cap");
- const alternate=frame.packed.subarray(0,BR_MAGIC.length).equals(BR_MAGIC);
+ const magic=frame.packed.subarray(0,BR_MAGIC.length),compact=magic.equals(BR3_MAGIC),alternate=magic.equals(BR_MAGIC)||compact;
  assert(!alternate||frame.kind==="delta","alternate snapshot refused");
  const raw=alternate?brotliDecompressSync(frame.packed.subarray(BR_MAGIC.length),{maxOutputLength:RAW_MAX}):gunzipSync(frame.packed,{maxOutputLength:RAW_MAX});
  if(previous)assert(hash(previous)===frame.base_digest&&parse(previous,frame.mode).bar+STEP===frame.bar,"frame predecessor");
@@ -81,10 +171,11 @@ export function applyFrame(frame,previous=null){
  if(frame.kind==="delta"){
   assert(previous,"delta requires predecessor");
   const p=parse(previous,frame.mode),d=JSON.parse(raw.toString("utf8"));
-  assert((d.version===1||d.version===2)&&(!alternate||d.version===2)&&d.bar===frame.bar&&Array.isArray(d.ops),"delta metadata");
+  assert((compact?d.version===3:alternate?d.version===2:d.version===1||d.version===2)&&d.bar===frame.bar&&Array.isArray(d.ops),"delta metadata");
+  const ops=compact?expandOps(d.ops,p,frame.bar):d.ops;
   const seen=new Set();
-  const rows=d.ops.map(op=>{
-   assert(Array.isArray(op)&&(op.length===2||(d.version===2&&op.length===4)),"delta operation");
+  const rows=ops.map(op=>{
+   assert(Array.isArray(op)&&(op.length===2||(d.version>=2&&op.length===4)),"delta operation");
    if(op[0]===null){assert(op.length===2,"replacement operation");return op[1];}
    const i=op[0];assert(Number.isSafeInteger(i)&&i>=0&&i<p.rows.length&&!seen.has(i),"delta index");seen.add(i);
    const old=p.rows[i];const bars=[...old.bars.slice(1),op[1]];

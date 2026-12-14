@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {gzipSync,gunzipSync} from "node:zlib";
+import {gzipSync,gunzipSync,brotliCompressSync,constants} from "node:zlib";
 import {makeFrame,applyFrame,syncCheckpoint,appendCheckpoint,budgetProjection,STEP,SEGMENT,DELTA_MAX} from "../scripts/incremental-checkpoint.mjs";
 import {postgresJournal} from "../scripts/postgres-journal.mjs";
 const start=1797222900000;
@@ -85,4 +85,60 @@ test("generation transport selects exact generation and restricts writer and rea
  const w=postgresJournal({mode:"live",access:"write",generation:2,env:{...env,PGUSER:writer},execute:query(writer,1,sql=>{assert.match(sql,/insert into scanner_checkpoint_v1.validation_journal/);assert.match(sql,/select 2,1,/);assert.doesNotMatch(sql,/delete from|update /i)})});
  const f=makeFrame({mode:"live",revision:1,next:fixture(6,0,"live")});assert.equal(await w.append(f),1);
  await assert.rejects(()=>w.read("live",0),/scope/);
+});
+
+function observedChurn(seed,coldSuccess=85){
+ // Count and candle-field schemas calibrated to run 49224558618.
+ // Deterministic synthetic values, NOT reconstructed exchange records.
+ let state=seed>>>0;const rng=()=>{state=(Math.imul(state,1664525)+1013904223)>>>0;return state/4294967296};
+ const n=4135,rows=[];
+ const venues=[["BITGET",909],["GATE",1019],["KUCOIN",632],["MEXC",1041],["OKX",534]];
+ let ix=0;
+ function row(ex,i){
+  const base="T"+i.toString(36).toUpperCase(),native=ex==="KUCOIN"?base+"USDTM":ex==="OKX"?base+"-USDT-SWAP":ex==="GATE"||ex==="MEXC"?base+"_USDT":base+"USDT";
+  const scale=i%8,unit=10**scale;
+  let price=Math.floor(10000+rng()*900000),bars=[];
+  for(let j=0;j<25;j++){
+   const o=price+Math.floor(rng()*7)-3,c=o+Math.floor(rng()*101)-50;
+   const h=Math.max(o,c)+Math.floor(rng()*40),l=Math.min(o,c)-Math.floor(rng()*40);
+   const b={open_ms:start+(j-23)*STEP,open:o/unit,high:h/unit,low:l/unit,close:c/unit,volume:Math.round(rng()*100000000)/1000};
+   if(ex==="OKX")b.base_volume=Math.round(rng()*10000000)/10000;
+   if(ex!=="KUCOIN")b.quote_volume=Math.round(rng()*100000000)/100;
+   bars.push(b);price=c;
+  }
+  return {market:{exchange:ex,native,base,symbol:base+"USDT",quote:"USDT"},bars};
+ }
+ for(const [ex,count] of venues)for(let i=0;i<count;i++)rows.push(row(ex,ix++));
+ const prior=rows.map(r=>({market:r.market,bars:r.bars.slice(0,24)}));
+ // 147 cold reads were attempted; successful cold markets were not logged.
+ // Simulate 85 or more successful returns and matching removals to net +11.
+ const removed=new Set(Array.from({length:coldSuccess-11},(_,i)=>2020+i));
+ const next=rows.filter((_,i)=>!removed.has(i)).map(r=>({market:r.market,bars:r.bars.slice(1)}));
+ for(let i=0;i<coldSuccess;i++) {const r=row(i%2?"KUCOIN":"MEXC",ix++);next.push({market:r.market,bars:r.bars.slice(1)});}
+ const a=enc({version:1,fixture:false,bar:start,rows:prior});
+ const b=enc({version:1,fixture:false,bar:start+STEP,rows:next});
+ const idx=new Map(prior.map((r,i)=>[r.market.native,i]));
+ const ops=next.map(r=>idx.has(r.market.native)?[idx.get(r.market.native),r.bars[23]]:[null,r]);
+ const legacy=Buffer.from(JSON.stringify({version:1,bar:start+STEP,ops})),sparse=Buffer.from(JSON.stringify({version:2,bar:start+STEP,ops}));
+ const oldSize=Math.min(gzipSync(legacy).length,gzipSync(sparse,{level:9}).length,4+brotliCompressSync(sparse,{params:{[constants.BROTLI_PARAM_QUALITY]:5}}).length);
+ return {a,b,oldSize};
+}
+test("observed-universe churn with variable precision and venue volume schemas stays exact",()=>{
+ for(const seed of [12014,49224558]){
+  const {a,b,oldSize}=observedChurn(seed,85);
+  const t=performance.now(),f=makeFrame({mode:"live",revision:2,previous:a,next:b}),elapsed=performance.now()-t;
+  assert.deepEqual(applyFrame(f,a),b);assert.ok(f.packed.length<=DELTA_MAX);
+  assert.ok(elapsed<15000,"bounded compression runtime");
+  console.log("OBSERVED_CHURN_FIXTURE "+JSON.stringify({seed,prior_windows:4135,next_windows:4146,cold_attempts:147,simulated_cold_success:85,prior_codec_bytes:oldSize,corrected_bytes:f.packed.length,encode_ms:Math.round(elapsed),synthetic:true}));
+ }
+});
+test("v3 alternate decoder preserves exact fields, rejects damaged frames and remains backwards compatible",()=>{
+ const {a,b}=observedChurn(12014,85);
+ const f=makeFrame({mode:"live",revision:2,previous:a,next:b});
+ assert.deepEqual(applyFrame(f,a),b);
+ const bad={...f,packed:Buffer.from(f.packed)};bad.packed[bad.packed.length-1]^=1;
+ assert.throws(()=>applyFrame(bad,a),/digest or cap/);
+ assert.throws(()=>applyFrame({...f,result_digest:"0".repeat(64)},a),/result digest/);
+ const small=fixture(6,0,"live"),next=fixture(6,1,"live");
+ assert.deepEqual(applyFrame(makeFrame({mode:"live",revision:2,previous:small,next}),small),next);
 });
