@@ -63,3 +63,17 @@ test("ranking precedes quote and never falls back to another market",async()=>{
  const r=await verify(processStrategies(s),c);
  assert.deepEqual(quotes,["BINANCE"]);assert.equal(r.ranked,6);assert.equal(r.top.quote_accepted,false);assert.equal(r.publish_enabled,false);
 });
+
+test("acquisition failure identities are retained without counting failed bars",async()=>{
+ const s=snapshot();
+ s.venues[2].rows[0].bars=null;
+ s.venues[2].rows[0].acquisition_failure="window_unavailable";
+ s.venues[3].rows[0].bars=null;
+ s.venues[3].rows[0].acquisition_failure="untrusted reason";
+ const r=await verify(processStrategies(s));
+ assert.equal(r.complete,false);
+ assert.equal(r.venues[2].scanned,0);
+ assert.deepEqual(r.venues[2].acquisition_failures,[{native:"TESTUSDT",reason:"window_unavailable"}]);
+ assert.deepEqual(r.venues[3].acquisition_failures,[{native:"TESTUSDT",reason:"invalid_window"}]);
+ assert.equal(r.publish_enabled,false);
+});
