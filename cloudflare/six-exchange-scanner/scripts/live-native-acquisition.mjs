@@ -6,44 +6,66 @@ const sleep=ms=>new Promise(r=>setTimeout(r,Math.max(0,ms)));
 const boundary=(Math.floor(start/STEP)+1)*STEP;
 // The existing one-shot workflow allows 400 seconds, never extend it.
 // Use current closing boundary for KuCoin; only start a full OKX bucket if it fits.
-const fullFits=boundary-start<=65000 && boundary-start>=4000;
+const fullFits=boundary-start<=55000 && boundary-start>=4000;
+const deadline=start+390000;
 const results={};
-async function collect({url,subs,until,handle,maxFrames=4000}){
+async function collect({url,subs,until,handle,maxFrames=4000,allowBinaryJSON=false}){
  let ws,done=false,timer,frames=0,bytes=0,reason="deadline",connected=false;
  const begin=Date.now();
  return new Promise(resolve=>{
   function finish(why){if(done)return;done=true;reason=why;clearTimeout(timer);try{ws?.close(1000,"bounded research");}catch{}resolve({reason,connected,frames,bytes,wall_ms:Date.now()-begin});}
   timer=setTimeout(()=>finish("deadline"),Math.max(1,until-Date.now()));
-  try{ws=new WebSocket(url);}catch{finish("connection_error");return;}
+  try{ws=new WebSocket(url);ws.binaryType="arraybuffer";}catch{finish("connection_error");return;}
   ws.addEventListener("open",()=>{if(done)return;connected=true;try{for(const s of subs)ws.send(JSON.stringify(s));}catch{finish("subscription_error");}});
   ws.addEventListener("message",e=>{
     if(done)return;
     frames++;bytes+=typeof e.data==="string"?Buffer.byteLength(e.data):e.data?.size??e.data?.byteLength??0;
     if(frames>=maxFrames||bytes>=8*1024*1024){finish("resource_limit");return;}
-    if(typeof e.data!=="string"){finish("unexpected_binary");return;}
-    if(e.data==="pong")return;
-    let x;try{x=JSON.parse(e.data);}catch{finish("invalid_json");return;}
+    let payload=e.data;
+    // KuCoin documented JSON market data was previously sent in binary frames.
+    // Accept only strict UTF-8 JSON; never guess compression or protobuf formats.
+    if(typeof payload!=="string"){
+      if(!allowBinaryJSON||!(payload instanceof ArrayBuffer)){finish("unexpected_binary");return;}
+      try{payload=new TextDecoder("utf-8",{fatal:true}).decode(payload);}
+      catch{finish("invalid_binary_utf8");return;}
+    }
+    if(payload==="pong")return;
+    let x;try{x=JSON.parse(payload);}catch{finish("invalid_json");return;}
+    if(!x||typeof x!=="object"||Array.isArray(x)){finish("invalid_json_shape");return;}
+    if(x.result===false||x.result==="false"){finish("subscription_refused");return;}
     if(x.event==="error"||x.error||x.type==="error"||x.code&&String(x.code)!=="0"){finish("subscription_refused");return;}
     try{if(handle(x))finish("complete");}catch{finish("invalid_payload");}
   });
   ws.addEventListener("error",()=>finish("connection_error"));ws.addEventListener("close",()=>finish("socket_closed"));
  });
 }
-const client=createHybridVenueClient({maxAttempts:1,deadlineMs:start+390000});client.beginBatch(8);
+const client=createHybridVenueClient({maxAttempts:1,deadlineMs:deadline});client.beginBatch(8);
 async function kucoin(){
  const native="XBTUSDTM", target=boundary-STEP;
  await sleep(boundary-12000-Date.now());let candidate=null,conflict=false;
- const resource=await collect({url:"wss://x-push-futures.kucoin.com",subs:[{id:"1",action:"SUBSCRIBE",channel:"kline",tradeType:"FUTURES",symbol:native,interval:"5min"}],until:boundary+10000,maxFrames:2000,handle:x=>{
+ const resource=await collect({allowBinaryJSON:true,url:"wss://x-push-futures.kucoin.com",subs:[{id:"1",action:"SUBSCRIBE",channel:"kline",tradeType:"FUTURES",symbol:native,interval:"5min"}],until:boundary+10000,maxFrames:2000,handle:x=>{
    const v=kucoinProCandidate(x,native,target,Date.now());
    if(v){if(candidate&&!sameOHLCV(candidate,v))conflict=true;candidate=v;}
    return false;
  }});
  if(!["deadline","complete"].includes(resource.reason))return {resource,match:false};
- const rest=(await client.readCandles({exchange:"KUCOIN",native},boundary+1))?.at(-1)||null;
+ const rest=await closedBar("KUCOIN",native,target);
  return {resource,candidate,rest,conflict,match:!conflict&&sameOHLCV(candidate,rest)};
 }
+async function closedBar(exchange,native,target){
+ for(const delay of [10000,30000]){
+   const at=target+STEP+delay;
+   if(Math.max(Date.now(),at)>=deadline-2000)break;
+   await sleep(at-Date.now());
+   const bars=await client.readCandles({exchange,native},target+STEP+1);
+   const exact=bars?.find(x=>x.open_ms===target);
+   if(exact)return exact;
+   if(client.metrics?.[exchange]?.rate_limits||client.metrics?.[exchange]?.errors)break;
+ }
+ return null;
+}
 async function okx(){
- if(!fullFits)return {skipped:"full_bucket_does_not_fit_existing_400s_wall_budget"};
+ if(!fullFits)return {skipped:"full_bucket_does_not_fit_existing_400s_wall_budget",phase_ms:boundary-start,required_ms:boundary-start+STEP+30000,deadline_ms:390000};
  const native="ETH-USDT-SWAP",w=new OKXWindow(native,boundary);
  await sleep(boundary-10000-Date.now());
  // No extra HTTP history pages. Strict contiguous aggregated trade IDs and both
@@ -53,9 +75,35 @@ async function okx(){
    return false;
  }});
  if(resource.reason!=="complete"||w.failed||!w.after)return {resource,window:w.diagnostic(),directional:null};
- const bar=(await client.readCandles({exchange:"OKX",native},boundary+STEP+1))?.at(-1)||null;
+ const bar=await closedBar("OKX",native,boundary);
  return {resource,window:w.diagnostic(),bar,directional:w.reconcile(bar)};
 }
-await Promise.all([kucoin().then(x=>results.KUCOIN=x).catch(e=>results.KUCOIN={error:String(e)}),okx().then(x=>results.OKX=x).catch(e=>results.OKX={error:String(e)})]);
+// Bitget UTA incremental candle candidate: no closure assertion without
+// independent exact closed REST parity. Probe only the previously accessible
+// runner, no fallback endpoint or retries after refusal.
+async function bitget(){
+ const native="ETHUSDT", target=boundary-STEP;
+ await sleep(boundary-12000-Date.now());
+ let candidate=null,next=false,invalid=false;
+ const resource=await collect({url:"wss://ws.bitget.com/v3/ws/public",subs:[{op:"subscribe",args:[{instType:"usdt-futures",topic:"kline",symbol:native,interval:"5m"}]}],until:boundary+10000,maxFrames:2000,handle:x=>{
+   if(x.arg?.instType!=="usdt-futures"||x.arg?.topic!=="kline"||x.arg?.symbol!==native||x.arg?.interval!=="5m"||x.action!=="update"||!Array.isArray(x.data))return false;
+   for(const row of x.data){
+     if(typeof row.start!=="string"||!/^\d+$/.test(row.start))continue;
+     const open_ms=Number(row.start);
+     if(open_ms===boundary){next=true;continue;}
+     if(open_ms!==target)continue;
+     const fields=[row.open,row.high,row.low,row.close,row.volume];
+     if(!fields.every(v=>typeof v==="string"&&/^(0|[1-9]\d*)(\.\d+)?$/.test(v)&&Number.isFinite(Number(v))&&Number(v)>0)){invalid=true;continue;}
+     const [open,high,low,close,volume]=fields.map(Number);
+     if(low>Math.min(open,close)||high<Math.max(open,close)){invalid=true;continue;}
+     candidate={open_ms,open,high,low,close,volume};
+   }
+   return false;
+ }});
+ if(resource.reason!=="deadline")return {resource,match:false};
+ const rest=await closedBar("BITGET",native,target);
+ return {resource,candidate,rest,next,invalid,match:next&&!invalid&&sameOHLCV(candidate,rest)};
+}
+await Promise.all([bitget().then(x=>results.BITGET=x).catch(e=>results.BITGET={error:String(e)}),kucoin().then(x=>results.KUCOIN=x).catch(e=>results.KUCOIN={error:String(e)}),okx().then(x=>results.OKX=x).catch(e=>results.OKX={error:String(e)})]);
 const used=process.cpuUsage(cpu);
 console.log("NATIVE_ACQUISITION_REPORT "+JSON.stringify({results,wall_ms:Date.now()-start,cpu_ms:(used.user+used.system)/1000,peak_rss_mib:process.resourceUsage().maxRSS/1024,http:client.metrics}));
