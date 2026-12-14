@@ -1,0 +1,796 @@
+{
+  "blocked_derivatives": [
+    {
+      "family": "derivative_momentum",
+      "filter": "funding_regime",
+      "hold": 3,
+      "id": "7bd1cf78a232daf9a7ea6e8ba49d36838be235922cb9016fe4a1bae4d36df7f1",
+      "lookback": 12,
+      "market": "perpetual",
+      "promotion_authorized": false,
+      "required_fields": [
+        "point_in_time_funding_regime",
+        "actual_funding",
+        "contract_spec",
+        "fees",
+        "spread",
+        "margin",
+        "liquidation_policy"
+      ],
+      "source_ids": [
+        "doi:10.1016/j.jfineco.2011.11.003"
+      ],
+      "status": "BLOCKED_REQUIRED_DATA",
+      "version": "aqre-v1"
+    },
+    {
+      "family": "derivative_momentum",
+      "filter": "open_interest_change",
+      "hold": 3,
+      "id": "e854c7942e5e7c9f593b51dea63d587437e6d5f61bdc511a3720425459aa0516",
+      "lookback": 12,
+      "market": "perpetual",
+      "promotion_authorized": false,
+      "required_fields": [
+        "point_in_time_open_interest_change",
+        "actual_funding",
+        "contract_spec",
+        "fees",
+        "spread",
+        "margin",
+        "liquidation_policy"
+      ],
+      "source_ids": [
+        "doi:10.1016/j.jfineco.2011.11.003"
+      ],
+      "status": "BLOCKED_REQUIRED_DATA",
+      "version": "aqre-v1"
+    },
+    {
+      "family": "derivative_momentum",
+      "filter": "funding_regime",
+      "hold": 6,
+      "id": "06f390566488f5967d7987f3aee2f9ad95b8d8f90866c33d5f6075f62a720235",
+      "lookback": 12,
+      "market": "perpetual",
+      "promotion_authorized": false,
+      "required_fields": [
+        "point_in_time_funding_regime",
+        "actual_funding",
+        "contract_spec",
+        "fees",
+        "spread",
+        "margin",
+        "liquidation_policy"
+      ],
+      "source_ids": [
+        "doi:10.1016/j.jfineco.2011.11.003"
+      ],
+      "status": "BLOCKED_REQUIRED_DATA",
+      "version": "aqre-v1"
+    },
+    {
+      "family": "derivative_momentum",
+      "filter": "open_interest_change",
+      "hold": 6,
+      "id": "c4008dfcfbc71be6ff0b257de683131beb7642beed921c788693d5489b264d92",
+      "lookback": 12,
+      "market": "perpetual",
+      "promotion_authorized": false,
+      "required_fields": [
+        "point_in_time_open_interest_change",
+        "actual_funding",
+        "contract_spec",
+        "fees",
+        "spread",
+        "margin",
+        "liquidation_policy"
+      ],
+      "source_ids": [
+        "doi:10.1016/j.jfineco.2011.11.003"
+      ],
+      "status": "BLOCKED_REQUIRED_DATA",
+      "version": "aqre-v1"
+    },
+    {
+      "family": "derivative_momentum",
+      "filter": "funding_regime",
+      "hold": 3,
+      "id": "a93a125a5307d42d63a1c00d93ee791d8b167c5a1e2eda874cdaa4c6a2a18b26",
+      "lookback": 24,
+      "market": "perpetual",
+      "promotion_authorized": false,
+      "required_fields": [
+        "point_in_time_funding_regime",
+        "actual_funding",
+        "contract_spec",
+        "fees",
+        "spread",
+        "margin",
+        "liquidation_policy"
+      ],
+      "source_ids": [
+        "doi:10.1016/j.jfineco.2011.11.003"
+      ],
+      "status": "BLOCKED_REQUIRED_DATA",
+      "version": "aqre-v1"
+    },
+    {
+      "family": "derivative_momentum",
+      "filter": "open_interest_change",
+      "hold": 3,
+      "id": "0e12f1293d970518130fb8e50622c8307d1ff5d4093b0012ec604022f2b6bb7e",
+      "lookback": 24,
+      "market": "perpetual",
+      "promotion_authorized": false,
+      "required_fields": [
+        "point_in_time_open_interest_change",
+        "actual_funding",
+        "contract_spec",
+        "fees",
+        "spread",
+        "margin",
+        "liquidation_policy"
+      ],
+      "source_ids": [
+        "doi:10.1016/j.jfineco.2011.11.003"
+      ],
+      "status": "BLOCKED_REQUIRED_DATA",
+      "version": "aqre-v1"
+    },
+    {
+      "family": "derivative_momentum",
+      "filter": "funding_regime",
+      "hold": 6,
+      "id": "aa335992e7b45f96149836a147b1497c4429372a3903eb2f482d3dd80586434e",
+      "lookback": 24,
+      "market": "perpetual",
+      "promotion_authorized": false,
+      "required_fields": [
+        "point_in_time_funding_regime",
+        "actual_funding",
+        "contract_spec",
+        "fees",
+        "spread",
+        "margin",
+        "liquidation_policy"
+      ],
+      "source_ids": [
+        "doi:10.1016/j.jfineco.2011.11.003"
+      ],
+      "status": "BLOCKED_REQUIRED_DATA",
+      "version": "aqre-v1"
+    },
+    {
+      "family": "derivative_momentum",
+      "filter": "open_interest_change",
+      "hold": 6,
+      "id": "de3f158c856f66091925273b53dbefec5510c26d00fccbaf3e2defc0279fa070",
+      "lookback": 24,
+      "market": "perpetual",
+      "promotion_authorized": false,
+      "required_fields": [
+        "point_in_time_open_interest_change",
+        "actual_funding",
+        "contract_spec",
+        "fees",
+        "spread",
+        "margin",
+        "liquidation_policy"
+      ],
+      "source_ids": [
+        "doi:10.1016/j.jfineco.2011.11.003"
+      ],
+      "status": "BLOCKED_REQUIRED_DATA",
+      "version": "aqre-v1"
+    }
+  ],
+  "date": "2026-12-14",
+  "hypotheses": [
+    {
+      "family": "momentum_breakout",
+      "filter": "none",
+      "formula": "close>prior_max_high and close>lag_close; regime=prior_mean_trend or low_realized_vol; volume=current>=1.5*prior_mean; enter next open, exit fixed horizon",
+      "hold": 3,
+      "id": "202d779b865a867ff382005716b73790cfaa5c050a19885a57744516a8eda529",
+      "lookback": 12,
+      "market": "spot",
+      "regime": "trend",
+      "rights": "original implementation; bibliographic attribution only",
+      "source_ids": [
+        "doi:10.1016/j.jfineco.2011.11.003"
+      ],
+      "version": "aqre-v1"
+    },
+    {
+      "family": "momentum_breakout",
+      "filter": "none",
+      "formula": "close>prior_max_high and close>lag_close; regime=prior_mean_trend or low_realized_vol; volume=current>=1.5*prior_mean; enter next open, exit fixed horizon",
+      "hold": 3,
+      "id": "ee5881098bfba6b3c0afa48059f9e33db5a2fa05f35728122f334cc185b1a7e8",
+      "lookback": 12,
+      "market": "spot",
+      "regime": "volatility",
+      "rights": "original implementation; bibliographic attribution only",
+      "source_ids": [
+        "doi:10.1016/j.jfineco.2011.11.003"
+      ],
+      "version": "aqre-v1"
+    },
+    {
+      "family": "momentum_breakout",
+      "filter": "volume",
+      "formula": "close>prior_max_high and close>lag_close; regime=prior_mean_trend or low_realized_vol; volume=current>=1.5*prior_mean; enter next open, exit fixed horizon",
+      "hold": 3,
+      "id": "b73c100be9b83d272a6a1aa1b3efe0e2454f39f0bdeb129ca3c4e69345214a13",
+      "lookback": 12,
+      "market": "spot",
+      "regime": "trend",
+      "rights": "original implementation; bibliographic attribution only",
+      "source_ids": [
+        "doi:10.1016/j.jfineco.2011.11.003"
+      ],
+      "version": "aqre-v1"
+    },
+    {
+      "family": "momentum_breakout",
+      "filter": "volume",
+      "formula": "close>prior_max_high and close>lag_close; regime=prior_mean_trend or low_realized_vol; volume=current>=1.5*prior_mean; enter next open, exit fixed horizon",
+      "hold": 3,
+      "id": "7c4eba55e6a345d7615d651a57c48237667d3829dd55be628523862fcb60c86c",
+      "lookback": 12,
+      "market": "spot",
+      "regime": "volatility",
+      "rights": "original implementation; bibliographic attribution only",
+      "source_ids": [
+        "doi:10.1016/j.jfineco.2011.11.003"
+      ],
+      "version": "aqre-v1"
+    },
+    {
+      "family": "momentum_breakout",
+      "filter": "none",
+      "formula": "close>prior_max_high and close>lag_close; regime=prior_mean_trend or low_realized_vol; volume=current>=1.5*prior_mean; enter next open, exit fixed horizon",
+      "hold": 6,
+      "id": "f2a7b6a6fc6b43c130c5a2bbacfcaeeb3ea9b19e08f6a8261cb95efdb44478d9",
+      "lookback": 12,
+      "market": "spot",
+      "regime": "trend",
+      "rights": "original implementation; bibliographic attribution only",
+      "source_ids": [
+        "doi:10.1016/j.jfineco.2011.11.003"
+      ],
+      "version": "aqre-v1"
+    },
+    {
+      "family": "momentum_breakout",
+      "filter": "none",
+      "formula": "close>prior_max_high and close>lag_close; regime=prior_mean_trend or low_realized_vol; volume=current>=1.5*prior_mean; enter next open, exit fixed horizon",
+      "hold": 6,
+      "id": "1cab69e63032ae000da6682bb4235840b6c6351917d8d5eff6614be06d6ca400",
+      "lookback": 12,
+      "market": "spot",
+      "regime": "volatility",
+      "rights": "original implementation; bibliographic attribution only",
+      "source_ids": [
+        "doi:10.1016/j.jfineco.2011.11.003"
+      ],
+      "version": "aqre-v1"
+    },
+    {
+      "family": "momentum_breakout",
+      "filter": "volume",
+      "formula": "close>prior_max_high and close>lag_close; regime=prior_mean_trend or low_realized_vol; volume=current>=1.5*prior_mean; enter next open, exit fixed horizon",
+      "hold": 6,
+      "id": "425872adcc9c3d75e9c419a623b40934ea4b6b9d948dd4a9864fce13d5f994c0",
+      "lookback": 12,
+      "market": "spot",
+      "regime": "trend",
+      "rights": "original implementation; bibliographic attribution only",
+      "source_ids": [
+        "doi:10.1016/j.jfineco.2011.11.003"
+      ],
+      "version": "aqre-v1"
+    },
+    {
+      "family": "momentum_breakout",
+      "filter": "volume",
+      "formula": "close>prior_max_high and close>lag_close; regime=prior_mean_trend or low_realized_vol; volume=current>=1.5*prior_mean; enter next open, exit fixed horizon",
+      "hold": 6,
+      "id": "474ccb1fdb0ba41cc4b80eb9d3582646ed75e28ee5c4c68634afada770e1008a",
+      "lookback": 12,
+      "market": "spot",
+      "regime": "volatility",
+      "rights": "original implementation; bibliographic attribution only",
+      "source_ids": [
+        "doi:10.1016/j.jfineco.2011.11.003"
+      ],
+      "version": "aqre-v1"
+    },
+    {
+      "family": "momentum_breakout",
+      "filter": "none",
+      "formula": "close>prior_max_high and close>lag_close; regime=prior_mean_trend or low_realized_vol; volume=current>=1.5*prior_mean; enter next open, exit fixed horizon",
+      "hold": 3,
+      "id": "6bb545888b188acbda583830d34a8a049727ec7eed41fda9bd3a649b0c647fbd",
+      "lookback": 24,
+      "market": "spot",
+      "regime": "trend",
+      "rights": "original implementation; bibliographic attribution only",
+      "source_ids": [
+        "doi:10.1016/j.jfineco.2011.11.003"
+      ],
+      "version": "aqre-v1"
+    },
+    {
+      "family": "momentum_breakout",
+      "filter": "none",
+      "formula": "close>prior_max_high and close>lag_close; regime=prior_mean_trend or low_realized_vol; volume=current>=1.5*prior_mean; enter next open, exit fixed horizon",
+      "hold": 3,
+      "id": "40948a6cfbc9e3f0cd649650787ef5328b283ddbad64ecf8958143628f16cd19",
+      "lookback": 24,
+      "market": "spot",
+      "regime": "volatility",
+      "rights": "original implementation; bibliographic attribution only",
+      "source_ids": [
+        "doi:10.1016/j.jfineco.2011.11.003"
+      ],
+      "version": "aqre-v1"
+    },
+    {
+      "family": "momentum_breakout",
+      "filter": "volume",
+      "formula": "close>prior_max_high and close>lag_close; regime=prior_mean_trend or low_realized_vol; volume=current>=1.5*prior_mean; enter next open, exit fixed horizon",
+      "hold": 3,
+      "id": "eff06424c9e6a6c06b3f670dc1e0e4cc5fbe925dfb932d4f73afced647abad19",
+      "lookback": 24,
+      "market": "spot",
+      "regime": "trend",
+      "rights": "original implementation; bibliographic attribution only",
+      "source_ids": [
+        "doi:10.1016/j.jfineco.2011.11.003"
+      ],
+      "version": "aqre-v1"
+    },
+    {
+      "family": "momentum_breakout",
+      "filter": "volume",
+      "formula": "close>prior_max_high and close>lag_close; regime=prior_mean_trend or low_realized_vol; volume=current>=1.5*prior_mean; enter next open, exit fixed horizon",
+      "hold": 3,
+      "id": "9325cdb512fc25bc3a59bc17398a90fcc3c867d934978915742d054a4732fe4f",
+      "lookback": 24,
+      "market": "spot",
+      "regime": "volatility",
+      "rights": "original implementation; bibliographic attribution only",
+      "source_ids": [
+        "doi:10.1016/j.jfineco.2011.11.003"
+      ],
+      "version": "aqre-v1"
+    },
+    {
+      "family": "momentum_breakout",
+      "filter": "none",
+      "formula": "close>prior_max_high and close>lag_close; regime=prior_mean_trend or low_realized_vol; volume=current>=1.5*prior_mean; enter next open, exit fixed horizon",
+      "hold": 6,
+      "id": "6786132fdd30a9eb3c54ecf744d7bc41b4dc3554522c0320e2c5960a7a3b1841",
+      "lookback": 24,
+      "market": "spot",
+      "regime": "trend",
+      "rights": "original implementation; bibliographic attribution only",
+      "source_ids": [
+        "doi:10.1016/j.jfineco.2011.11.003"
+      ],
+      "version": "aqre-v1"
+    },
+    {
+      "family": "momentum_breakout",
+      "filter": "none",
+      "formula": "close>prior_max_high and close>lag_close; regime=prior_mean_trend or low_realized_vol; volume=current>=1.5*prior_mean; enter next open, exit fixed horizon",
+      "hold": 6,
+      "id": "6e62e9070893a6bcb173f3b454a7447750b561c861846b22f58ecda87cfb1722",
+      "lookback": 24,
+      "market": "spot",
+      "regime": "volatility",
+      "rights": "original implementation; bibliographic attribution only",
+      "source_ids": [
+        "doi:10.1016/j.jfineco.2011.11.003"
+      ],
+      "version": "aqre-v1"
+    },
+    {
+      "family": "momentum_breakout",
+      "filter": "volume",
+      "formula": "close>prior_max_high and close>lag_close; regime=prior_mean_trend or low_realized_vol; volume=current>=1.5*prior_mean; enter next open, exit fixed horizon",
+      "hold": 6,
+      "id": "a0f3e4d9f459fff004ad1b217890b32b22d4273ae3b48685263074b2e0889452",
+      "lookback": 24,
+      "market": "spot",
+      "regime": "trend",
+      "rights": "original implementation; bibliographic attribution only",
+      "source_ids": [
+        "doi:10.1016/j.jfineco.2011.11.003"
+      ],
+      "version": "aqre-v1"
+    },
+    {
+      "family": "momentum_breakout",
+      "filter": "volume",
+      "formula": "close>prior_max_high and close>lag_close; regime=prior_mean_trend or low_realized_vol; volume=current>=1.5*prior_mean; enter next open, exit fixed horizon",
+      "hold": 6,
+      "id": "dbc791c113474b0146d0c8a6776a059bd9af537d341e63c287f5989a0f6785a3",
+      "lookback": 24,
+      "market": "spot",
+      "regime": "volatility",
+      "rights": "original implementation; bibliographic attribution only",
+      "source_ids": [
+        "doi:10.1016/j.jfineco.2011.11.003"
+      ],
+      "version": "aqre-v1"
+    }
+  ],
+  "promotion_authorized": false,
+  "providers": {
+    "arxiv": {
+      "count": 8,
+      "response_sha256": "d1d1e98370216cdef9e6269bf902825d4c9f8a1545b19d45835a9e4e62e727e7",
+      "status": "METADATA_ONLY"
+    },
+    "crossref": {
+      "count": 8,
+      "response_sha256": "23ed6ded21be74fbe1892bfc1f9cc2b0afa6400d980f97bc9ec14d9165f7a906",
+      "status": "METADATA_ONLY"
+    },
+    "github": {
+      "count": 8,
+      "response_sha256": "93f047da4e45654d52f51dc0c739be72ff154a9120b21e5b146fd720354a1b16",
+      "status": "METADATA_ONLY"
+    }
+  },
+  "schema": "aqre-discovery-v1",
+  "sources": [
+    {
+      "authors": [],
+      "id": "08564b9536eca2492d2fe5ef1a56e105108b7a862fb23899d8e6e3aaf53641a1",
+      "identity": "672255937",
+      "license_hint": "MIT",
+      "provider": "github",
+      "published": "2026-10-14T06:48:38Z",
+      "reuse": "metadata_only; license and mathematics not reviewed",
+      "review_state": "REVIEW_REQUIRED",
+      "title": "kwbet12/qlib",
+      "url": "https://github.com/kwbet12/qlib"
+    },
+    {
+      "authors": [],
+      "id": "0ea7350b6e8f6844fbf0502287272067a5547bb6c7fc2ce0f4daaedfffe10d23",
+      "identity": "1077371120",
+      "license_hint": "MIT",
+      "provider": "github",
+      "published": "2026-11-01T14:25:17Z",
+      "reuse": "metadata_only; license and mathematics not reviewed",
+      "review_state": "REVIEW_REQUIRED",
+      "title": "nittygritty-zzy/quantlab",
+      "url": "https://github.com/nittygritty-zzy/quantlab"
+    },
+    {
+      "authors": [],
+      "id": "10e6b9ee13d088bc0918f9284863cd4bdfb8f60976f3ab2327b89402637500e4",
+      "identity": "1372999991",
+      "license_hint": "Apache-2.0",
+      "provider": "github",
+      "published": "2026-12-11T19:54:05Z",
+      "reuse": "metadata_only; license and mathematics not reviewed",
+      "review_state": "REVIEW_REQUIRED",
+      "title": "mailbobg/3rdmind",
+      "url": "https://github.com/mailbobg/3rdmind"
+    },
+    {
+      "authors": [
+        "Friedrich Wagner"
+      ],
+      "id": "18a6e3871c9f3d900f591fc71a4555ea783724ff1cfc35ab29e7511f309ac8ab",
+      "identity": "cond-mat/0207280v1",
+      "license_hint": "descriptive metadata CC0; paper license unverified",
+      "provider": "arxiv",
+      "published": "2002-07-11T07:15:32Z",
+      "reuse": "metadata_only; license and mathematics not reviewed",
+      "review_state": "REVIEW_REQUIRED",
+      "title": "Volatility Cluster and Herding",
+      "url": "https://arxiv.org/abs/cond-mat/0207280v1"
+    },
+    {
+      "authors": [
+        "Akindynos-Nikolaos Baltas",
+        "Robert Kosowski"
+      ],
+      "id": "1afc6aacb2674b34286dc17c32d7876dbbb25d25e6eae0d78c0f0e086347f72c",
+      "identity": "10.2139/ssrn.2140091",
+      "license_hint": "",
+      "provider": "crossref",
+      "published": "2012",
+      "reuse": "metadata_only; license and mathematics not reviewed",
+      "review_state": "REVIEW_REQUIRED",
+      "title": "Improving Time-Series Momentum Strategies: The Role of Trading Signals and Volatility Estimators",
+      "url": "https://doi.org/10.2139/ssrn.2140091"
+    },
+    {
+      "authors": [
+        "Zih-Chun Huang",
+        "Ivan Sangiorgi",
+        "Andrew Urquhart"
+      ],
+      "id": "1c0af97f8fec51de9a4c15f79e459138c35287aed7ac5a2f78a401ee12c6cdf0",
+      "identity": "10.2139/ssrn.4825389",
+      "license_hint": "",
+      "provider": "crossref",
+      "published": "2024",
+      "reuse": "metadata_only; license and mathematics not reviewed",
+      "review_state": "REVIEW_REQUIRED",
+      "title": "Cryptocurrency Volume-Weighted Time Series Momentum",
+      "url": "https://doi.org/10.2139/ssrn.4825389"
+    },
+    {
+      "authors": [],
+      "id": "28d3db9eb41e2a50b2b6904709fcc2e9ca35bee2b5f255125aebdd368ce52acc",
+      "identity": "1415090555",
+      "license_hint": "",
+      "provider": "github",
+      "published": "2026-10-14T06:40:26Z",
+      "reuse": "metadata_only; license and mathematics not reviewed",
+      "review_state": "REVIEW_REQUIRED",
+      "title": "ck2w/qlib-hypothesis-lab",
+      "url": "https://github.com/ck2w/qlib-hypothesis-lab"
+    },
+    {
+      "authors": [
+        "Nick Baltas",
+        "Robert Kosowski"
+      ],
+      "id": "3b148626e58c5299fe88b2f5da03ca6581be9f6af3650b2538991363a2c7d3fa",
+      "identity": "10.1002/9781119599364.ch3",
+      "license_hint": "http://doi.wiley.com/10.1002/tdm_license_1.1",
+      "provider": "crossref",
+      "published": "2020-11-16",
+      "reuse": "metadata_only; license and mathematics not reviewed",
+      "review_state": "REVIEW_REQUIRED",
+      "title": "Demystifying Time\u2010Series Momentum Strategies: Volatility Estimators, Trading Rules and Pairwise Correlations",
+      "url": "https://doi.org/10.1002/9781119599364.ch3"
+    },
+    {
+      "authors": [],
+      "id": "4a15d6dc1f9adf8c6fa13ad1de0e7e13c8c4404318805e1e86de9425a5781f43",
+      "identity": "1233121287",
+      "license_hint": "",
+      "provider": "github",
+      "published": "2026-05-08T16:07:51Z",
+      "reuse": "metadata_only; license and mathematics not reviewed",
+      "review_state": "REVIEW_REQUIRED",
+      "title": "MrRobotop/Quant-Alpha-Factory",
+      "url": "https://github.com/MrRobotop/Quant-Alpha-Factory"
+    },
+    {
+      "authors": [
+        "Cristina Chinazzo",
+        "Vahidin Jeleskovic"
+      ],
+      "id": "4e133183f4dbb3775f2d761cc9a31de22d62a6ea859dfb07fa33438301f851cb",
+      "identity": "2401.02049v1",
+      "license_hint": "descriptive metadata CC0; paper license unverified",
+      "provider": "arxiv",
+      "published": "2024-01-04T03:55:36Z",
+      "reuse": "metadata_only; license and mathematics not reviewed",
+      "review_state": "REVIEW_REQUIRED",
+      "title": "Forecasting Bitcoin Volatility: A Comparative Analysis of Volatility Approaches",
+      "url": "https://arxiv.org/abs/2401.02049v1"
+    },
+    {
+      "authors": [],
+      "id": "548c838c52ccc7dbc8f2411eb03855ab285aa076787eeecd80f78215cd0aa16a",
+      "identity": "1456352389",
+      "license_hint": "",
+      "provider": "github",
+      "published": "2026-11-26T10:46:48Z",
+      "reuse": "metadata_only; license and mathematics not reviewed",
+      "review_state": "REVIEW_REQUIRED",
+      "title": "lichen9240-creator/qlib-RL-trading",
+      "url": "https://github.com/lichen9240-creator/qlib-RL-trading"
+    },
+    {
+      "authors": [
+        "Jim Gatheral",
+        "Thibault Jaisson",
+        "Mathieu Rosenbaum"
+      ],
+      "id": "6a71a7b7cb50650c40e7c0e3d4b79e0b667df0cc039418292c275c3330cd7470",
+      "identity": "1410.3394v1",
+      "license_hint": "descriptive metadata CC0; paper license unverified",
+      "provider": "arxiv",
+      "published": "2014-10-13T17:04:11Z",
+      "reuse": "metadata_only; license and mathematics not reviewed",
+      "review_state": "REVIEW_REQUIRED",
+      "title": "Volatility is rough",
+      "url": "https://arxiv.org/abs/1410.3394v1"
+    },
+    {
+      "authors": [
+        "KS Jeevan Pranav",
+        "Bo Yuan"
+      ],
+      "id": "7c7cf35fc83640c5784dfbddf11456cfafadf0ec676021a218078b0ed494c95b",
+      "identity": "10.21275/sr26608143639",
+      "license_hint": "",
+      "provider": "crossref",
+      "published": "2026-6-14",
+      "reuse": "metadata_only; license and mathematics not reviewed",
+      "review_state": "REVIEW_REQUIRED",
+      "title": "The Relationship Between Trading Volume and Volatility in the Cryptocurrency Market: An Empirical Analysis",
+      "url": "https://doi.org/10.21275/sr26608143639"
+    },
+    {
+      "authors": [
+        "Xiaoshi Guo"
+      ],
+      "id": "7d771fc98132fd60302ab3d8b152d8c056337c7db595e2d6be58482838853e95",
+      "identity": "10.31274/td-20240329-417",
+      "license_hint": "",
+      "provider": "crossref",
+      "published": "",
+      "reuse": "metadata_only; license and mathematics not reviewed",
+      "review_state": "REVIEW_REQUIRED",
+      "title": "Improving time series and cross-sectional momentum trading strategies using stochastic programming",
+      "url": "https://doi.org/10.31274/td-20240329-417"
+    },
+    {
+      "authors": [
+        "John Pettersson"
+      ],
+      "id": "7d93494cbf75b4bb5b9871dcec1a734950def8f6ebcce95107a6dccad3f866c0",
+      "identity": "10.2139/ssrn.2515685",
+      "license_hint": "",
+      "provider": "crossref",
+      "published": "2014",
+      "reuse": "metadata_only; license and mathematics not reviewed",
+      "review_state": "REVIEW_REQUIRED",
+      "title": "Time Series Momentum and Volatility States",
+      "url": "https://doi.org/10.2139/ssrn.2515685"
+    },
+    {
+      "authors": [
+        "Ivan Sudibyo",
+        "Zaafri Ananto Husodo",
+        "Aulia Keiko Hubbansyah"
+      ],
+      "id": "83b2f876499e400d800846eafff9d1d3256115ff6cf5565417e1fc608334b96a",
+      "identity": "10.5772/intechopen.1002880",
+      "license_hint": "https://creativecommons.org/licenses/by/3.0/legalcode",
+      "provider": "crossref",
+      "published": "2023-11-14",
+      "reuse": "metadata_only; license and mathematics not reviewed",
+      "review_state": "REVIEW_REQUIRED",
+      "title": "Momentum Periods of Feedback Trading toward Exchange Rate Volatility in ASEAN Countries",
+      "url": "https://doi.org/10.5772/intechopen.1002880"
+    },
+    {
+      "authors": [],
+      "id": "86c7936b588b885035d54698fa4ba00e035e55040c156f29c760efbff2935a55",
+      "identity": "1020833947",
+      "license_hint": "MIT",
+      "provider": "github",
+      "published": "2026-06-26T23:23:10Z",
+      "reuse": "metadata_only; license and mathematics not reviewed",
+      "review_state": "REVIEW_REQUIRED",
+      "title": "LinChengHao3606307/QuantitativeDeepLearningAnalystIntern",
+      "url": "https://github.com/LinChengHao3606307/QuantitativeDeepLearningAnalystIntern"
+    },
+    {
+      "authors": [
+        "Yuming Ma",
+        "Shintaro Sengoku",
+        "Kazuhide Nakata"
+      ],
+      "id": "a3873febd0ed61aa40949ac15998c95ffdf7b12dde7d027a576b27aa09308984",
+      "identity": "2504.15626v2",
+      "license_hint": "descriptive metadata CC0; paper license unverified",
+      "provider": "arxiv",
+      "published": "2025-04-22T06:35:34Z",
+      "reuse": "metadata_only; license and mathematics not reviewed",
+      "review_state": "REVIEW_REQUIRED",
+      "title": "Realized Local Volatility Surface",
+      "url": "https://arxiv.org/abs/2504.15626v2"
+    },
+    {
+      "authors": [
+        "Oleh Danyliv",
+        "Bruce Bland"
+      ],
+      "id": "be5dc4050a765aff4fe795c4a2cec457932ecb16b7ea5e8061593746e599de19",
+      "identity": "1908.02847v2",
+      "license_hint": "descriptive metadata CC0; paper license unverified",
+      "provider": "arxiv",
+      "published": "2019-08-07T21:27:11Z",
+      "reuse": "metadata_only; license and mathematics not reviewed",
+      "review_state": "REVIEW_REQUIRED",
+      "title": "An instantaneous market volatility estimation",
+      "url": "https://arxiv.org/abs/1908.02847v2"
+    },
+    {
+      "authors": [
+        "Siu Hin Tang",
+        "Mathieu Rosenbaum",
+        "Chao Zhou"
+      ],
+      "id": "c3e63bf82cd2321a488fb1a1c4f13c1e8e798dc99728b63a3a553df21b8e135f",
+      "identity": "2311.04727v2",
+      "license_hint": "descriptive metadata CC0; paper license unverified",
+      "provider": "arxiv",
+      "published": "2023-11-08T14:53:05Z",
+      "reuse": "metadata_only; license and mathematics not reviewed",
+      "review_state": "REVIEW_REQUIRED",
+      "title": "Forecasting Volatility with Machine Learning and Rough Volatility: Example from the Crypto-Winter",
+      "url": "https://arxiv.org/abs/2311.04727v2"
+    },
+    {
+      "authors": [
+        "Adrian Banner",
+        "Robert Fernholz",
+        "Vassilios Papathanakos",
+        "Johannes Ruf",
+        "David Schofield"
+      ],
+      "id": "d6fe5ce6f988012e148d94da68428990be58ccfdff5ca223791982b13c698019",
+      "identity": "1809.03769v1",
+      "license_hint": "descriptive metadata CC0; paper license unverified",
+      "provider": "arxiv",
+      "published": "2018-09-11T09:52:09Z",
+      "reuse": "metadata_only; license and mathematics not reviewed",
+      "review_state": "REVIEW_REQUIRED",
+      "title": "Diversification, Volatility, and Surprising Alpha",
+      "url": "https://arxiv.org/abs/1809.03769v1"
+    },
+    {
+      "authors": [
+        "Fr\u00e9d\u00e9ric Bucci",
+        "Iacopo Mastromatteo",
+        "Michael Benzaquen",
+        "Jean-Philippe Bouchaud"
+      ],
+      "id": "f5d432b10bc332df6c54b2b220bde6bf86ee1a65d1538929ed5166687dd70836",
+      "identity": "1905.04569v1",
+      "license_hint": "descriptive metadata CC0; paper license unverified",
+      "provider": "arxiv",
+      "published": "2019-05-11T18:17:29Z",
+      "reuse": "metadata_only; license and mathematics not reviewed",
+      "review_state": "REVIEW_REQUIRED",
+      "title": "Impact is not just volatility",
+      "url": "https://arxiv.org/abs/1905.04569v1"
+    },
+    {
+      "authors": [],
+      "id": "fccff3899af1c53b84ab46f8bd588445f931e13729a34d1ab6f059d1bae8bef6",
+      "identity": "1473419398",
+      "license_hint": "MIT",
+      "provider": "github",
+      "published": "2026-11-30T03:39:44Z",
+      "reuse": "metadata_only; license and mathematics not reviewed",
+      "review_state": "REVIEW_REQUIRED",
+      "title": "mochou10199-sketch/quantlab",
+      "url": "https://github.com/mochou10199-sketch/quantlab"
+    },
+    {
+      "authors": [
+        "Emmanuel Djanga",
+        "Mihai Cucuringu",
+        "Chao Zhang"
+      ],
+      "id": "fcfff68119789e57fb5a99d6a6e449b5f413a135238c660e263f3c4e829f1447",
+      "identity": "10.2139/ssrn.5048674",
+      "license_hint": "",
+      "provider": "crossref",
+      "published": "2025",
+      "reuse": "metadata_only; license and mathematics not reviewed",
+      "review_state": "REVIEW_REQUIRED",
+      "title": "Cryptocurrency Volatility Forecasting with Applications in Trading",
+      "url": "https://doi.org/10.2139/ssrn.5048674"
+    }
+  ]
+}
