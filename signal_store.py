@@ -119,10 +119,11 @@ class SignalStore:
             result = {}
             for collection in TRADE_COLLECTIONS:
                 try:
-                    rows = list(self.fs.collection_group(collection).where("status", "in", sorted(ACTIVE_STATES)).limit(limit + 1).stream())
+                    rows = list(self.fs.collection_group(collection).where("status", "in", sorted(ACTIVE_STATES | {x.lower() for x in ACTIVE_STATES})).limit(limit + 1).stream())
                 except Exception as exc:
                     if not self._index_error(exc):
                         raise
+                    self.trade_index_unavailable = True
                     print("FIRESTORE_TRADE_INDEX_FALLBACK", collection, flush=True)
                     rows = list(self.fs.collection_group(collection).limit(limit + 1).stream())
                 if len(rows) > limit:
@@ -130,9 +131,14 @@ class SignalStore:
                 for row in rows:
                     d = row.to_dict() or {}
                     sid = trade_signal_id(row, d)
+                    parts = row.reference.path.split("/")
+                    if len(parts) != 4 or parts[0] != "users" or parts[2] != collection:
+                        continue
                     if trade_is_active(d) and isinstance(sid, str) and OWN_ID.fullmatch(sid):
                         result.setdefault(sid, []).append(row)
             self._active_trades = result
+            print("ACTIVE_LEGACY_TRADE_INVENTORY", "signals", len(result),
+                  "records", sum(len(rows) for rows in result.values()), flush=True)
         # Keep query/index failures isolated from unrelated signal mirrors.
         if not self.sb.firestore_best_effort("active trade inventory", go):
             self._trade_inventory_failed = True
