@@ -6,6 +6,8 @@ on:
       - scanner_5m_venue_adapters.py
       - signal_store.py
       - sbdocs.py
+      - composite_paper_scanner.py
+      - tests/test_composite_read_retries.py
       - tests/test_scanner_5m_store.py
       - .github/workflows/scalp_5m.yml
       - .github/workflows/scanner_5m_regression.yml
@@ -25,7 +27,7 @@ jobs:
           python-version: '3.12'
       - run: pip install requests==2.32.3 pyyaml==6.0.2
       - run: python -m py_compile scanner_5m.py scanner_5m_venue_adapters.py signal_store.py sbdocs.py
-      - run: python -m unittest tests.test_scanner_5m_store -v
+      - run: python -m unittest tests.test_scanner_5m_store tests.test_composite_read_retries -v
       - name: Verify scheduled workflow really invokes scanner
         run: |
           python - <<'PY'
