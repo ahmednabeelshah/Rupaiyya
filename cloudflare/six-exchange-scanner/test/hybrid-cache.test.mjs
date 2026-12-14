@@ -1,3 +1,7 @@
+import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { HybridCandleCache } from "../src/hybrid-cache.mjs";
@@ -55,4 +59,40 @@ test("stale persisted windows are rejected and cleaned without inventing data",(
   const stale=make(sql,()=>now+49*60*60*1000);
   assert.equal(stale.size,0);assert.equal(stale.rejected,1);
   stale.flush(1e6);assert.equal(sql.rows.size,0);
+});
+
+test("real SQLite file survives close and reopen across all six exchange caches",async()=>{
+  const dir=mkdtempSync(join(tmpdir(),"rupaiyya-cache-"));
+  const file=join(dir,"cache.sqlite");
+  const keys=["BINANCE:BTCUSDT","BITGET:BTCUSDT","GATE:BTC_USDT","KUCOIN:XBTUSDTM","MEXC:BTC_USDT","OKX:BTC-USDT-SWAP"];
+  let db;
+  const adapter=()=>({exec(query,...args){
+    if(query.startsWith("SELECT "))return {toArray:()=>db.prepare(query).all(...args)};
+    db.prepare(query).run(...args);return {toArray:()=>[]};
+  }});
+  try{
+    db=new DatabaseSync(file);
+    const first=make(adapter());
+    const bars=window().map(b=>({...b,buy_volume:3,sell_volume:2}));
+    for(const key of keys)first.set(key,bars);
+    const persisted=first.flush(1e6);
+    assert.equal(persisted.rows_written,6);assert.ok(persisted.bytes>0);
+    db.close();db=null;
+    db=new DatabaseSync(file);
+    const recovered=make(adapter());
+    assert.equal(recovered.size,6);assert.equal(recovered.persistedSize,persisted.bytes);
+    let requests=0;
+    const client=createHybridVenueClient({candleCache:recovered,fetcher:async()=>{requests++;throw Error("unexpected network");}});
+    for(const key of keys){
+      const [exchange,native]=key.split(":");
+      assert.deepEqual(await client.readCandles({exchange,native},now),bars);
+    }
+    assert.equal(requests,0);assert.equal(recovered.flush(1e6).rows_written,0);
+    db.close();db=null;
+    db=new DatabaseSync(file);
+    const stale=make(adapter(),()=>now+49*60*60*1000);
+    assert.equal(stale.size,0);assert.equal(stale.rejected,6);
+    stale.flush(1e6);
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM hybrid_candle_cache").get().count,0);
+  }finally{if(db)db.close();rmSync(dir,{recursive:true,force:true});}
 });
