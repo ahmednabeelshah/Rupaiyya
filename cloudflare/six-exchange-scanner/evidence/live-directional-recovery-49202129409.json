@@ -1,0 +1,202 @@
+{
+  "source_commit": "134d116c5cb799177478fcc4cb7865490918715a",
+  "run_id": 49202129409,
+  "job_id": 151361924538,
+  "report": {
+    "target_open_ms": 1797216900000,
+    "active_wall_ms": 2720,
+    "wait_ms": 43353,
+    "cpu_ms": 113.245,
+    "peak_rss_mib": 78.06640625,
+    "results": [
+      {
+        "exchange": "OKX",
+        "comparisons": [
+          {
+            "native": "ETH-USDT-SWAP",
+            "candle": {
+              "open_ms": 1797216900000,
+              "open": 1483.41,
+              "high": 1483.86,
+              "low": 1480.21,
+              "close": 1481.19,
+              "volume": 96235.47,
+              "base_volume": 9623.547,
+              "quote_volume": 14260530.99505
+            },
+            "directional": null,
+            "reconciles": false,
+            "observations": [
+              {
+                "after_close_ms": 1275,
+                "available": true
+              }
+            ],
+            "directional_failure": {
+              "native": "ETH-USDT-SWAP",
+              "open_ms": 1797216900000,
+              "reason": "okx_incomplete_trade_window",
+              "min_ts": 1797217194899,
+              "max_ts": 1797217200599,
+              "trade_count": 471,
+              "trade_volume": 6384.24000000002,
+              "candle_volume": 96235.47
+            },
+            "elapsed_after_close_ms": 1657
+          },
+          {
+            "native": "AAVE-USDT-SWAP",
+            "candle": {
+              "open_ms": 1797216900000,
+              "open": 91.1,
+              "high": 91.18,
+              "low": 90.9,
+              "close": 90.95,
+              "volume": 6023.8,
+              "base_volume": 602.38,
+              "quote_volume": 54843.5905
+            },
+            "directional": null,
+            "reconciles": false,
+            "observations": [
+              {
+                "after_close_ms": 1791,
+                "available": true
+              }
+            ],
+            "directional_failure": {
+              "native": "AAVE-USDT-SWAP",
+              "open_ms": 1797216900000,
+              "reason": "okx_incomplete_trade_window",
+              "min_ts": 1797216982461,
+              "max_ts": 1797217196715,
+              "trade_count": 500,
+              "trade_volume": 4638.099999999997,
+              "candle_volume": 6023.8
+            },
+            "elapsed_after_close_ms": 2174
+          }
+        ],
+        "http": {
+          "stage1_requests": 2,
+          "stage2_requests": 4,
+          "quote_requests": 0,
+          "proxy_requests": 0,
+          "bytes": 139413,
+          "content_length_bytes": 0,
+          "content_length_unknown": 6,
+          "rate_limits": 0,
+          "errors": 0,
+          "cache_hits": 0,
+          "stream_connections": 0,
+          "stream_frames": 0,
+          "stream_bytes": 0,
+          "stream_hits": 0,
+          "stream_seeded": 0,
+          "stream_groups_planned": 0,
+          "stream_groups_attempted": 0,
+          "directional_failure": {
+            "native": "AAVE-USDT-SWAP",
+            "open_ms": 1797216900000,
+            "reason": "okx_incomplete_trade_window",
+            "min_ts": 1797216982461,
+            "max_ts": 1797217196715,
+            "trade_count": 500,
+            "trade_volume": 4638.099999999997,
+            "candle_volume": 6023.8
+          },
+          "incremental_reads": 0,
+          "cold_reads": 2,
+          "elapsed_ms": 945.1718210000035,
+          "discovery_status": null,
+          "discovery_source": null
+        }
+      },
+      {
+        "exchange": "GATE",
+        "comparisons": [
+          {
+            "native": "ETH_USDT",
+            "candle": {
+              "open_ms": 1797216900000,
+              "open": 1483.28,
+              "high": 1483.85,
+              "low": 1480.19,
+              "close": 1481.11,
+              "volume": 886177,
+              "quote_volume": 13133399.35142
+            },
+            "directional": null,
+            "reconciles": false,
+            "observations": [
+              {
+                "after_close_ms": 1625,
+                "available": true
+              }
+            ],
+            "directional_failure": {
+              "native": "ETH_USDT",
+              "open_ms": 1797216900000,
+              "reason": "gate_invalid_trade_size",
+              "pages": 3
+            },
+            "elapsed_after_close_ms": 3519
+          },
+          {
+            "native": "AAVE_USDT",
+            "candle": {
+              "open_ms": 1797216900000,
+              "open": 91.09,
+              "high": 91.2,
+              "low": 90.89,
+              "close": 90.93,
+              "volume": 43973,
+              "quote_volume": 40058.9714
+            },
+            "directional": {
+              "open_ms": 1797216900000,
+              "buy_volume": 2037,
+              "sell_volume": 41936,
+              "trade_count": 104,
+              "source": "gate_bounded_time_range_trades"
+            },
+            "reconciles": true,
+            "observations": [
+              {
+                "after_close_ms": 3637,
+                "available": true
+              }
+            ],
+            "directional_failure": null,
+            "elapsed_after_close_ms": 3758
+          }
+        ],
+        "http": {
+          "stage1_requests": 2,
+          "stage2_requests": 4,
+          "quote_requests": 0,
+          "proxy_requests": 0,
+          "bytes": 496924,
+          "content_length_bytes": 496924,
+          "content_length_unknown": 0,
+          "rate_limits": 0,
+          "errors": 0,
+          "cache_hits": 0,
+          "stream_connections": 0,
+          "stream_frames": 0,
+          "stream_bytes": 0,
+          "stream_hits": 0,
+          "stream_seeded": 0,
+          "stream_groups_planned": 0,
+          "stream_groups_attempted": 0,
+          "directional_failure": null,
+          "incremental_reads": 0,
+          "cold_reads": 2,
+          "elapsed_ms": 2688.55273399999,
+          "discovery_status": null,
+          "discovery_source": null
+        }
+      }
+    ]
+  }
+}
