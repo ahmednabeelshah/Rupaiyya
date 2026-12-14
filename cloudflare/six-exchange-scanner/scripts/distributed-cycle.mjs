@@ -136,13 +136,19 @@ async function main(){
  else if(stage==="verify"){
   const p=load(input);assert(p.ctx.fixture,"cross-runner live data disabled");
   const report=await measured(()=>verify(p));console.log("DISTRIBUTED_FIXTURE_REPORT "+JSON.stringify(report));assert(report.complete&&report.venues.every(v=>v.scanned===3)&&report.ranked===3,"fixture gate failed");
- }else if(stage==="live"){
+ }else if(stage==="live"||stage==="live-next"){
   assert(process.env.GITHUB_ACTIONS==="true"&&process.env.GITHUB_RUN_ATTEMPT==="1","bounded runner only");
   const first=Date.now(),next=Math.floor(first/STEP_MS)*STEP_MS+STEP_MS;
   // No request was made by the prior phase skip. Wait at most two minutes
   // before the single authorized bounded development cycle, never retry it.
-  if(next-first<120000)await new Promise(resolve=>setTimeout(resolve,next-first+2000));
+  if(stage==="live-next"){
+   const prior=Number(output);assert(input&&Number.isSafeInteger(prior)&&prior>0&&prior%STEP_MS===0,"prior checkpoint required");
+   const expected=prior+STEP_MS,opens=expected+STEP_MS;
+   assert(first<opens+STEP_MS-120000&&opens-first<=STEP_MS,"consecutive bucket unavailable");
+   if(first<opens+2000)await new Promise(resolve=>setTimeout(resolve,opens+2000-first));
+  }else if(next-first<120000)await new Promise(resolve=>setTimeout(resolve,next-first+2000));
   const now=Date.now(),bar=latest(now),ctx={now,bar,deadline:bar+2*STEP_MS,fixture:false,paused:[]};
+  if(stage==="live-next")assert(bar===Number(output)+STEP_MS&&ctx.deadline-now>=120000,"consecutive bucket unavailable");
   if(ctx.deadline-now<120000){console.log("DISTRIBUTED_LIVE_SKIP insufficient bucket time");return;}
   const run=async c=>{
    const snapshot=await measured(()=>acquire(ctx,c));
@@ -150,6 +156,7 @@ async function main(){
    return {snapshot,report:await measured(()=>verify(processed,c))};
   };
   const result=input?await withCycleCache(ctx,input,run):await run(client(ctx));
+  if(stage==="live-next")assert(result.cache?.previous_bar===Number(output)&&result.cache.restored>0,"consecutive restore missing");
   console.log("DISTRIBUTED_LIVE_REPORT "+JSON.stringify({...result.report,cache:result.cache}));
  }else if(stage==="fixture-cache"){
   const now=Number(output),ctx={now,bar:latest(now),deadline:latest(now)+2*STEP_MS,fixture:true,paused:[]};

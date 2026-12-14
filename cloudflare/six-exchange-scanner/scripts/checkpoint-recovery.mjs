@@ -1,4 +1,5 @@
 // Read-only checkpoint recovery. Never calls exchanges, writes the DB, or publishes.
+import {createHash} from "node:crypto";
 import {execFileSync} from "node:child_process";
 import {mkdtempSync,writeFileSync,linkSync,rmSync} from "node:fs";
 import {dirname,join} from "node:path";
@@ -25,12 +26,11 @@ export function createScopedRecoveryQuery(mode,env=process.env,execute=execFileS
   return {rows:data.rows.map(row=>({...row,payload:Buffer.from(row.payload,"hex")}))};
  };
 }
-export async function recoverCheckpoint({mode,expectedBar,path,query}){
- assert((mode==="fixture"||mode==="live")&&Number.isSafeInteger(expectedBar)&&expectedBar>0&&expectedBar%STEP_MS===0&&typeof path==="string"&&path.length>0,"invalid recovery request");
- const value=await createPostgresCheckpointStore(query).load(mode);
- if(!value)return {status:"missing",mode,publish_enabled:false};
- assert(value.bar===expectedBar,"checkpoint bucket mismatch");
- const {payload}=JSON.parse(value.raw.toString("utf8")),seen=new Set();
+export function validateRecoveryRaw(raw,mode,expectedBar){
+ assert(Buffer.isBuffer(raw)&&raw.length>0&&raw.length<=256*1024*1024&&(mode==="fixture"||mode==="live")&&Number.isSafeInteger(expectedBar)&&expectedBar>0&&expectedBar%STEP_MS===0,"invalid recovery input");
+ const envelope=JSON.parse(raw.toString("utf8"));
+ assert(envelope.payload?.version===1&&envelope.payload.fixture===(mode==="fixture")&&envelope.payload.bar===expectedBar&&Array.isArray(envelope.payload.rows)&&envelope.digest===createHash("sha256").update(JSON.stringify(envelope.payload)).digest("hex"),"checkpoint envelope mismatch");
+ const {payload}=JSON.parse(raw.toString("utf8")),seen=new Set();
  assert(payload.rows.length>0,"empty checkpoint");
  for(const {market,bars} of payload.rows){
   const k=market?.exchange+":"+market?.native;
@@ -38,9 +38,17 @@ export async function recoverCheckpoint({mode,expectedBar,path,query}){
   assert(Array.isArray(bars)&&bars.length===24&&bars.every((b,i)=>b.open_ms===expectedBar-(23-i)*STEP_MS)&&!!mergeRollingCandles([],bars,expectedBar),"invalid recovery window");
   seen.add(k);
  }
+ return seen.size;
+}
+export async function recoverCheckpoint({mode,expectedBar,path,query}){
+ assert((mode==="fixture"||mode==="live")&&Number.isSafeInteger(expectedBar)&&expectedBar>0&&expectedBar%STEP_MS===0&&typeof path==="string"&&path.length>0,"invalid recovery request");
+ const value=await createPostgresCheckpointStore(query).load(mode);
+ if(!value)return {status:"missing",mode,publish_enabled:false};
+ assert(value.bar===expectedBar,"checkpoint bucket mismatch");
+ const windows=validateRecoveryRaw(value.raw,mode,expectedBar);
  const dir=mkdtempSync(join(dirname(path),".checkpoint-recovery-"));
  try{const temp=join(dir,"state");writeFileSync(temp,value.raw,{mode:0o600,flag:"wx",flush:true});linkSync(temp,path);}finally{rmSync(dir,{recursive:true,force:true});}
- return {status:"recovered",mode,revision:value.revision,bar:value.bar,windows:seen.size,packed_bytes:value.packedBytes,publish_enabled:false};
+ return {status:"recovered",mode,revision:value.revision,bar:value.bar,windows,packed_bytes:value.packedBytes,publish_enabled:false};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const [mode,bar,path]=process.argv.slice(2);
