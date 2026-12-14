@@ -88,6 +88,9 @@ class SignalStore:
         ok = self._mirror("signal " + signal_id,
                           lambda: self.fs.collection("signals").document(signal_id).set(fields, merge=merge))
         # Terminal pending cannot be cleared until user-trade effects commit.
+        if terminal:
+            # A trade may have been approved since the earlier heal inventory.
+            self._active_trades = None
         if ok and not terminal:
             self.sb.write("signals", signal_id, {"fs_pending": False}, True)
 
@@ -132,10 +135,28 @@ class SignalStore:
         """Atomic compare-and-close; retry cannot double-decrement account counters."""
         if self.fs is None or self.fs_down:
             return False
-        inventory = self.active_trade_inventory()
-        if inventory is None:
-            return False
-        rows = inventory.get(signal_id, [])
+        inventory = self._active_trades
+        if not self.trade_index_unavailable and inventory is None:
+            try:
+                rows = list(self.fs.collection_group("user_trades").where("signal_id", "==", signal_id)
+                            .where("status", "==", "ACTIVE").limit(1001).stream())
+                if len(rows) > 1000:
+                    raise RuntimeError("TRADE_INVENTORY_LIMIT")
+            except Exception as exc:
+                if not self._index_error(exc):
+                    print("FIRESTORE_TRADE_QUERY_FAILED", type(exc).__name__, flush=True)
+                    return False
+                self.trade_index_unavailable = True
+                print("FIRESTORE_TRADE_INDEX_REQUIRED", signal_id, flush=True)
+                inventory = self.active_trade_inventory()
+                if inventory is None:
+                    return False
+                rows = inventory.get(signal_id, [])
+        else:
+            inventory = self.active_trade_inventory()
+            if inventory is None:
+                return False
+            rows = inventory.get(signal_id, [])
         if rows and (outcome not in ("SL_HIT", "TP1_HIT", "TP2_HIT", "EXPIRED") or
                      not isinstance(closed_at, datetime.datetime) or
                      not isinstance(exit_px, (int, float)) or not math.isfinite(exit_px) or exit_px <= 0 or
@@ -177,7 +198,8 @@ class SignalStore:
                     raise RuntimeError("Trade still active after transaction")
         if rows and not self.sb.firestore_best_effort("user trade closure " + signal_id, go):
             return False
-        inventory.pop(signal_id, None)
+        if inventory is not None:
+            inventory.pop(signal_id, None)
         self.sb.write("signals", signal_id, {"fs_pending": False}, True)
         return True
 
