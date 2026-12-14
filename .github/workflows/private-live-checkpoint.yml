@@ -54,8 +54,48 @@ jobs:
           printf '%s\n' "$CA" > "$PGSSLROOTCERT"
           command -v psql >/dev/null
           node -e 'if(!/^aws-.*\.pooler\.supabase\.com$/.test(process.env.PGHOST||""))process.exit(1)'
-          PGUSER=scanner_checkpoint_journal_writer_v1 PGPASSWORD="$WRITER_PASSWORD" node cloudflare/six-exchange-scanner/scripts/journal-acceptance.mjs writer-preflight
-          PGUSER=scanner_checkpoint_live_runner_v1 PGPASSWORD="$RECOVERY_PASSWORD" node cloudflare/six-exchange-scanner/scripts/journal-acceptance.mjs reader-preflight
+          # Fresh one-shot probe: read-only transaction, no payload or credential output.
+          node --input-type=module <<'NODE'
+          import {execFileSync} from 'node:child_process';
+          import {scopedPgEnv} from './cloudflare/six-exchange-scanner/scripts/scoped-postgres.mjs';
+          const journal = 'scanner_checkpoint_v1.journal';
+          const append = 'scanner_checkpoint_v1.append_journal(text,bigint,bigint,text,text,text,text,bytea)';
+          const sql = `begin read only;
+          select json_build_object(
+            'identity',current_user=session_user,'role',current_user,
+            'safe_role',(select rolcanlogin and not rolsuper and not rolbypassrls and not rolcreaterole and not rolcreatedb and not rolreplication and not rolinherit from pg_roles where rolname=current_user),
+            'rls',(select relrowsecurity from pg_class where oid='${journal}'::regclass),
+            'metadata',has_column_privilege('${journal}','revision','SELECT') and has_column_privilege('${journal}','bar','SELECT') and has_column_privilege('${journal}','result_digest','SELECT'),
+            'payload_read',has_column_privilege('${journal}','packed','SELECT'),
+            'insert',has_table_privilege('${journal}','INSERT'),
+            'delete',has_table_privilege('${journal}','DELETE'),
+            'update',has_any_column_privilege('${journal}','UPDATE'),
+            'append',has_function_privilege('${append}','EXECUTE'),
+            'production_denied',not exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname in ('public','auth','storage') and c.relkind in ('r','p','v','m','f') and (has_table_privilege(c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') or has_any_column_privilege(c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))),
+            'empty',not exists(select revision from ${journal} where mode='live'),
+            'fixture_hidden',not exists(select revision from ${journal} where mode='fixture'));
+          rollback;`;
+          for (const [role,password,writer] of [
+            ['scanner_checkpoint_journal_writer_v1',process.env.WRITER_PASSWORD,true],
+            ['scanner_checkpoint_live_runner_v1',process.env.RECOVERY_PASSWORD,false]
+          ]) {
+            let env, raw;
+            try { env=scopedPgEnv(role,{...process.env,PGUSER:role,PGPASSWORD:password}); }
+            catch { console.error('Scoped configuration rejected'); process.exit(1); }
+            try {
+              raw=execFileSync('psql',['-X','-w','-q','-A','-t','-v','ON_ERROR_STOP=1'],{input:sql,env,encoding:'utf8',timeout:30000,maxBuffer:65536,stdio:['pipe','pipe','pipe']});
+            } catch(e) {
+              const s=String(e.stderr||'');
+              const category=/certificate|ssl|tls/i.test(s)?'TLS':/password authentication|authentication failed|tenant or user not found|invalid password/i.test(s)?'authentication':/permission denied/i.test(s)?'permission':/timeout|timed out|could not connect|could not translate host/i.test(s)?'connectivity':'query or connection';
+              console.error((writer?'Writer':'Reader')+' preflight refused: '+category); process.exit(1);
+            }
+            let v; try {v=JSON.parse(raw);} catch {console.error('Invalid preflight response');process.exit(1);}
+            if (!(v.identity && v.role===role && v.safe_role && v.rls && v.metadata && v.production_denied && v.empty && v.fixture_hidden && v.payload_read===!writer && v.insert===writer && v.delete===writer && v.update===false && v.append===writer)) {
+              console.error((writer?'Writer':'Reader')+' scoped permission or empty-journal check failed');process.exit(1);
+            }
+            console.log((writer?'Writer':'Reader')+' verify-full TLS connection, scoped identity, permissions, RLS and empty live journal passed');
+          }
+          NODE
           echo 'Scoped Session pooler TLS and role checks passed; no writes or acquisition'
   seed:
     if: github.run_attempt == 1 && github.event.head_commit.message == 'Authorize private incremental checkpoint acceptance once'
