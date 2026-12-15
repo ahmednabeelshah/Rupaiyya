@@ -1,3 +1,7 @@
+## 2026-12-15 — Independent USDT.D Div and DomRot research
+
+Owner requests BOTH strategy hypotheses be reconstructed, independently backtested and, only after validation, integrated into an isolated Rupaiyya paper scanner. See [research handoff](research/USDTD_DIV_DOMROT_HANDOFF.md) for screenshot evidence, transcribed weak labels, hypotheses, data prerequisites, risk and implementation gates. Exact proprietary formulas and profitability are not verified. Documentation only; no strategy code, compute submission or production change. Preserve existing scanner, free-only Rupaiyya CPU policy and paper-only isolation. Continue from this research branch, not main.
+
 # Rupaiyya December 8 backlog handoff
 
 ## Institutional paper book
