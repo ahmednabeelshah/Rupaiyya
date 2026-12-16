@@ -6,7 +6,7 @@ const now=1700000100000,bar=Math.floor(now/STEP_MS)*STEP_MS-STEP_MS;
 const ctx={now,bar,deadline:bar+2*STEP_MS,fixture:true};
 const inventory=Object.fromEntries(EXCHANGES.map(x=>[x,1]));
 const market=exchange=>({exchange,native:"TESTUSDT",base:"TEST",symbol:"TESTUSDT",quote:"USDT"});
-const bars=Array.from({length:24},(_,i)=>({open_ms:bar-(23-i)*STEP_MS,open:100+i,high:102+i,low:99+i,close:101+i,volume:i===23?400:100}));
+const bars=Array.from({length:24},(_,i)=>({open_ms:bar-(23-i)*STEP_MS,open:100+i,high:101.5+i,low:99.5+i,close:101+i,volume:i===23?400:100}));
 function client(exchange,{stale=false,refuse=false}={}){
  const calls=[];return {calls,beginBatch(n){calls.push(n)},isVenueBlocked(){return refuse},async discover(){return [market(exchange)]},async readCandles(){return stale?bars.slice(0,-1):bars},async readDirectional(){return {open_ms:bar,buy_volume:300,sell_volume:100}}};
 }
