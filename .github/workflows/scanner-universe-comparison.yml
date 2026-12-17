@@ -1,0 +1,57 @@
+name: Scanner universe A/B historical comparison
+on:
+  push:
+    branches: [feat/distributed-5m-orchestration-20261214]
+    paths: ['.github/workflows/scanner-universe-comparison.yml','cloudflare/six-exchange-scanner/scripts/universe-ab.mjs','cloudflare/six-exchange-scanner/test/universe-ab.test.mjs']
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-distributed-validation
+  cancel-in-progress: false
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test cloudflare/six-exchange-scanner/test/universe-ab.test.mjs
+  replay:
+    if: github.run_attempt == 1 && github.event.head_commit.message == 'Authorize read-only scanner universe comparison once'
+    needs: regression
+    runs-on: ubuntu-latest
+    environment: scanner-checkpoint-validation
+    timeout-minutes: 3
+    env:
+      PGHOST: ${{ vars.SCANNER_CHECKPOINT_PGHOST }}
+      SCANNER_CHECKPOINT_PROJECT_REF: ${{ vars.SCANNER_CHECKPOINT_PROJECT_REF }}
+      PGPORT: ${{ vars.SCANNER_CHECKPOINT_PGPORT }}
+      PGDATABASE: postgres
+      PGSSLMODE: verify-full
+      PGUSER: scanner_checkpoint_live_runner_v1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Read-only paired historical replay; aggregate output only
+        env:
+          CA: ${{ secrets.SCANNER_CHECKPOINT_CA }}
+          PGPASSWORD: ${{ secrets.SCANNER_CHECKPOINT_RECOVERY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$(mktemp -d)"
+          trap 'rm -rf -- "$d"' EXIT
+          export PGSSLROOTCERT="$d/ca.pem"
+          test -n "$CA" && test -n "$PGPASSWORD"
+          printf '%s\n' "$CA" > "$PGSSLROOTCERT"
+          node cloudflare/six-exchange-scanner/scripts/universe-ab.mjs

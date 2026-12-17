@@ -1,0 +1,21 @@
+name: Binance demo WebSocket protocol probe
+on:
+  push:
+    branches: [feat/distributed-5m-orchestration-20261214]
+    paths: ['.github/workflows/binance-demo-websocket.yml','cloudflare/six-exchange-scanner/scripts/binance-demo-websocket.mjs']
+permissions:
+  contents: read
+jobs:
+  demo:
+    if: github.run_attempt == 1 && github.event.head_commit.message == 'Authorize one Binance demo WebSocket protocol probe'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node cloudflare/six-exchange-scanner/scripts/binance-demo-websocket.mjs

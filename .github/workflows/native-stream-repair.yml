@@ -1,0 +1,38 @@
+name: Native stream parity repair probe
+on:
+  push:
+    branches: [feat/distributed-5m-orchestration-20261214]
+    paths: ['.github/workflows/native-stream-repair.yml','cloudflare/six-exchange-scanner/scripts/native-stream-repair.mjs','cloudflare/six-exchange-scanner/src/stream-parity-diagnostics.mjs','cloudflare/six-exchange-scanner/test/stream-parity-diagnostics.test.mjs']
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-distributed-validation
+  cancel-in-progress: false
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test cloudflare/six-exchange-scanner/test/stream-parity-diagnostics.test.mjs
+      - run: node --check cloudflare/six-exchange-scanner/scripts/native-stream-repair.mjs
+  research:
+    if: github.run_attempt == 1 && github.event.head_commit.message == 'Authorize one native stream parity repair probe'
+    needs: regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node cloudflare/six-exchange-scanner/scripts/native-stream-repair.mjs

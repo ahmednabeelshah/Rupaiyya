@@ -1,0 +1,1035 @@
+{
+  "run_id": 49214198486,
+  "job_id": 151400692184,
+  "report": {
+    "bar": 1797222900000,
+    "fixture": false,
+    "complete": false,
+    "publish_enabled": false,
+    "venues": [
+      {
+        "ex": "BINANCE",
+        "ok": false,
+        "blocked": true,
+        "eligible": null,
+        "paused": 0,
+        "targeted": 0,
+        "scanned": 0,
+        "acquisition_failures": [],
+        "shortlisted": 0,
+        "reconciled": 0,
+        "missing": 0,
+        "quoteRejected": 0,
+        "confirmed": 0
+      },
+      {
+        "ex": "BITGET",
+        "ok": true,
+        "blocked": false,
+        "eligible": 909,
+        "paused": 0,
+        "targeted": 909,
+        "scanned": 909,
+        "acquisition_failures": [],
+        "shortlisted": 12,
+        "reconciled": 12,
+        "missing": 0,
+        "quoteRejected": 0,
+        "confirmed": 11
+      },
+      {
+        "ex": "GATE",
+        "ok": true,
+        "blocked": false,
+        "eligible": 1019,
+        "paused": 0,
+        "targeted": 1019,
+        "scanned": 1019,
+        "acquisition_failures": [],
+        "shortlisted": 7,
+        "reconciled": 7,
+        "missing": 0,
+        "quoteRejected": 0,
+        "confirmed": 5
+      },
+      {
+        "ex": "KUCOIN",
+        "ok": true,
+        "blocked": false,
+        "eligible": 709,
+        "paused": 0,
+        "targeted": 709,
+        "scanned": 637,
+        "acquisition_failures": [
+          {
+            "native": "10000CATUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "10000REKTUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "AKEUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "ASRUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "ASTRUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "ATUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "AXSUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "BANDUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "BANKUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "BANUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "BINANCELIFEUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "BLURUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "BPUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "BSPUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "BWETUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "C98USDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "CETUSUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "CFXUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "CGPTUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "CHRUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "COPPERUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "CVCUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "CYSUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "EBAYUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "ESIMUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "ETCUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "FORMUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "FRAXUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "GOOGLUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "GPROUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "HAJIMIUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "HIVEUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "JELLYJELLYUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "KATUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "KUAISHOUUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "LITUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "LRCUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "MAGMAUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "MAVUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "MOCAUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "MOONSHOTUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "MTLUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "NEWTUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "NPCUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "NVOUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "OURAUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "PAYPUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "PONSUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "READYUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "REDSTONEUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "RONUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "SFPUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "SHEINHKDUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "SKLUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "SONICUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "SONYUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "SPACEUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "SPELLUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "SQDUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "STOUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "TAKEUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "TENCENTHKDUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "THEUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "TOWNSUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "TSTBSCUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "TURBOUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "UAIUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "USDCUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "VANAUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "WAVESUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "XVSUSDTM",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "YBUSDTM",
+            "reason": "window_unavailable"
+          }
+        ],
+        "shortlisted": 7,
+        "reconciled": 4,
+        "missing": 3,
+        "quoteRejected": 0,
+        "confirmed": 2
+      },
+      {
+        "ex": "MEXC",
+        "ok": true,
+        "blocked": false,
+        "eligible": 1103,
+        "paused": 0,
+        "targeted": 1103,
+        "scanned": 1029,
+        "acquisition_failures": [
+          {
+            "native": "AMDSTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "APR_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "AR_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "ARB_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "ARCSOL_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "ARIA_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "ARTYSTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "ARX_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "ASTR_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "BSTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "BSV_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "CCJSTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "CDESTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "DALSTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "DATA_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "DGAI_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "DISCOSTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "DISSTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "EIGEN_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "ETC_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "FIXSTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "FTNTSTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "GALA_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "GOOGLSTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "GPROSTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "HIMSSTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "HITACHISTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "HK0700_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "INX_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "JEPQ_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "JTO_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "KNTQ_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "KOMA_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "LA_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "LDO_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "MANA_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "MANTRA_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "MDBSTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "ME_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "MERL_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "MYX_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "NANYAPLSTSTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "NEIROCTO_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "NEO_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "NETSTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "NGAS_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "NICKEL_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "NIL_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "NIOSTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "ONT_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "PANWSTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "PBRSTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "PYBOBO_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "RE_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "RIOTSTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "RIVER_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "SAPIEN_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "SEI_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "SI_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "SIGN_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "SKHYNIXSTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "SOSTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "TAKEDASTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "TOSHI_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "TOYOTASTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "TST_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "USARSTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "VKTXSTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "XAU_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "XDP_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "XTZ_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "ZKP_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "ZMSTOCK_USDT",
+            "reason": "window_unavailable"
+          },
+          {
+            "native": "ZSSTOCK_USDT",
+            "reason": "window_unavailable"
+          }
+        ],
+        "shortlisted": 14,
+        "reconciled": 13,
+        "missing": 1,
+        "quoteRejected": 0,
+        "confirmed": 8
+      },
+      {
+        "ex": "OKX",
+        "ok": true,
+        "blocked": false,
+        "eligible": 542,
+        "paused": 0,
+        "targeted": 542,
+        "scanned": 542,
+        "acquisition_failures": [],
+        "shortlisted": 19,
+        "reconciled": 19,
+        "missing": 0,
+        "quoteRejected": 0,
+        "confirmed": 16
+      }
+    ],
+    "ranked": 37,
+    "top": {
+      "market": {
+        "exchange": "BITGET",
+        "native": "SKRUSDT",
+        "base": "SKR",
+        "symbol": "SKRUSDT",
+        "quote": "USDT"
+      },
+      "side": "SHORT",
+      "score": 3,
+      "quote_accepted": true
+    },
+    "metrics": {
+      "BINANCE": {
+        "stage1_requests": 0,
+        "stage2_requests": 0,
+        "quote_requests": 0,
+        "proxy_requests": 0,
+        "bytes": 0,
+        "content_length_bytes": 0,
+        "content_length_unknown": 0,
+        "rate_limits": 0,
+        "errors": 0,
+        "cache_hits": 0,
+        "stream_connections": 0,
+        "stream_frames": 0,
+        "stream_bytes": 0,
+        "stream_hits": 0,
+        "stream_seeded": 0,
+        "stream_groups_planned": 0,
+        "stream_groups_attempted": 0,
+        "directional_failure": null,
+        "incremental_reads": 0,
+        "cold_reads": 0,
+        "elapsed_ms": 0,
+        "discovery_status": null,
+        "discovery_source": null
+      },
+      "BITGET": {
+        "stage1_requests": 910,
+        "stage2_requests": 12,
+        "quote_requests": 1,
+        "proxy_requests": 0,
+        "bytes": 2447784,
+        "content_length_bytes": 0,
+        "content_length_unknown": 923,
+        "rate_limits": 0,
+        "errors": 0,
+        "cache_hits": 0,
+        "stream_connections": 0,
+        "stream_frames": 0,
+        "stream_bytes": 0,
+        "stream_hits": 0,
+        "stream_seeded": 0,
+        "stream_groups_planned": 0,
+        "stream_groups_attempted": 0,
+        "directional_failure": null,
+        "incremental_reads": 0,
+        "cold_reads": 909,
+        "elapsed_ms": 175872.51210999984,
+        "discovery_status": "OK",
+        "discovery_source": "v2_mix_contracts"
+      },
+      "GATE": {
+        "stage1_requests": 1020,
+        "stage2_requests": 11,
+        "quote_requests": 0,
+        "proxy_requests": 0,
+        "bytes": 4363383,
+        "content_length_bytes": 4363383,
+        "content_length_unknown": 0,
+        "rate_limits": 0,
+        "errors": 0,
+        "cache_hits": 0,
+        "stream_connections": 0,
+        "stream_frames": 0,
+        "stream_bytes": 0,
+        "stream_hits": 0,
+        "stream_seeded": 0,
+        "stream_groups_planned": 0,
+        "stream_groups_attempted": 0,
+        "directional_failure": null,
+        "incremental_reads": 0,
+        "cold_reads": 1019,
+        "elapsed_ms": 163617.9071620001,
+        "discovery_status": "OK",
+        "discovery_source": "v4_contracts"
+      },
+      "KUCOIN": {
+        "stage1_requests": 710,
+        "stage2_requests": 7,
+        "quote_requests": 0,
+        "proxy_requests": 0,
+        "bytes": 2765367,
+        "content_length_bytes": 351,
+        "content_length_unknown": 704,
+        "rate_limits": 0,
+        "errors": 0,
+        "cache_hits": 0,
+        "stream_connections": 0,
+        "stream_frames": 0,
+        "stream_bytes": 0,
+        "stream_hits": 0,
+        "stream_seeded": 0,
+        "stream_groups_planned": 0,
+        "stream_groups_attempted": 0,
+        "directional_failure": null,
+        "incremental_reads": 0,
+        "cold_reads": 709,
+        "elapsed_ms": 138933.50959100027,
+        "discovery_status": "OK",
+        "discovery_source": "v1_contracts_active"
+      },
+      "MEXC": {
+        "stage1_requests": 1104,
+        "stage2_requests": 14,
+        "quote_requests": 0,
+        "proxy_requests": 0,
+        "bytes": 6641019,
+        "content_length_bytes": 695199,
+        "content_length_unknown": 3,
+        "rate_limits": 0,
+        "errors": 0,
+        "cache_hits": 0,
+        "stream_connections": 0,
+        "stream_frames": 0,
+        "stream_bytes": 0,
+        "stream_hits": 0,
+        "stream_seeded": 0,
+        "stream_groups_planned": 0,
+        "stream_groups_attempted": 0,
+        "directional_failure": null,
+        "incremental_reads": 0,
+        "cold_reads": 1103,
+        "elapsed_ms": 257491.88288699987,
+        "discovery_status": "OK",
+        "discovery_source": "v1_contract_detail"
+      },
+      "OKX": {
+        "stage1_requests": 543,
+        "stage2_requests": 19,
+        "quote_requests": 0,
+        "proxy_requests": 0,
+        "bytes": 1854698,
+        "content_length_bytes": 0,
+        "content_length_unknown": 562,
+        "rate_limits": 0,
+        "errors": 0,
+        "cache_hits": 0,
+        "stream_connections": 0,
+        "stream_frames": 0,
+        "stream_bytes": 0,
+        "stream_hits": 0,
+        "stream_seeded": 0,
+        "stream_groups_planned": 0,
+        "stream_groups_attempted": 0,
+        "directional_failure": null,
+        "incremental_reads": 0,
+        "cold_reads": 542,
+        "elapsed_ms": 105029.30818499986,
+        "discovery_status": "OK",
+        "discovery_source": "v5_instruments"
+      }
+    },
+    "acquisition_metrics": {
+      "BINANCE": {
+        "stage1_requests": 0,
+        "stage2_requests": 0,
+        "quote_requests": 0,
+        "proxy_requests": 0,
+        "bytes": 0,
+        "content_length_bytes": 0,
+        "content_length_unknown": 0,
+        "rate_limits": 0,
+        "errors": 0,
+        "cache_hits": 0,
+        "stream_connections": 0,
+        "stream_frames": 0,
+        "stream_bytes": 0,
+        "stream_hits": 0,
+        "stream_seeded": 0,
+        "stream_groups_planned": 0,
+        "stream_groups_attempted": 0,
+        "directional_failure": null,
+        "incremental_reads": 0,
+        "cold_reads": 0,
+        "elapsed_ms": 0,
+        "discovery_status": null,
+        "discovery_source": null
+      },
+      "BITGET": {
+        "stage1_requests": 910,
+        "stage2_requests": 0,
+        "quote_requests": 0,
+        "proxy_requests": 0,
+        "bytes": 2424536,
+        "content_length_bytes": 0,
+        "content_length_unknown": 910,
+        "rate_limits": 0,
+        "errors": 0,
+        "cache_hits": 0,
+        "stream_connections": 0,
+        "stream_frames": 0,
+        "stream_bytes": 0,
+        "stream_hits": 0,
+        "stream_seeded": 0,
+        "stream_groups_planned": 0,
+        "stream_groups_attempted": 0,
+        "directional_failure": null,
+        "incremental_reads": 0,
+        "cold_reads": 909,
+        "elapsed_ms": 173478.71620099983,
+        "discovery_status": "OK",
+        "discovery_source": "v2_mix_contracts"
+      },
+      "GATE": {
+        "stage1_requests": 1020,
+        "stage2_requests": 0,
+        "quote_requests": 0,
+        "proxy_requests": 0,
+        "bytes": 3753919,
+        "content_length_bytes": 3753919,
+        "content_length_unknown": 0,
+        "rate_limits": 0,
+        "errors": 0,
+        "cache_hits": 0,
+        "stream_connections": 0,
+        "stream_frames": 0,
+        "stream_bytes": 0,
+        "stream_hits": 0,
+        "stream_seeded": 0,
+        "stream_groups_planned": 0,
+        "stream_groups_attempted": 0,
+        "directional_failure": null,
+        "incremental_reads": 0,
+        "cold_reads": 1019,
+        "elapsed_ms": 158330.9781640001,
+        "discovery_status": "OK",
+        "discovery_source": "v4_contracts"
+      },
+      "KUCOIN": {
+        "stage1_requests": 710,
+        "stage2_requests": 0,
+        "quote_requests": 0,
+        "proxy_requests": 0,
+        "bytes": 2619347,
+        "content_length_bytes": 351,
+        "content_length_unknown": 697,
+        "rate_limits": 0,
+        "errors": 0,
+        "cache_hits": 0,
+        "stream_connections": 0,
+        "stream_frames": 0,
+        "stream_bytes": 0,
+        "stream_hits": 0,
+        "stream_seeded": 0,
+        "stream_groups_planned": 0,
+        "stream_groups_attempted": 0,
+        "directional_failure": null,
+        "incremental_reads": 0,
+        "cold_reads": 709,
+        "elapsed_ms": 137640.88773200026,
+        "discovery_status": "OK",
+        "discovery_source": "v1_contracts_active"
+      },
+      "MEXC": {
+        "stage1_requests": 1104,
+        "stage2_requests": 0,
+        "quote_requests": 0,
+        "proxy_requests": 0,
+        "bytes": 6505459,
+        "content_length_bytes": 671676,
+        "content_length_unknown": 3,
+        "rate_limits": 0,
+        "errors": 0,
+        "cache_hits": 0,
+        "stream_connections": 0,
+        "stream_frames": 0,
+        "stream_bytes": 0,
+        "stream_hits": 0,
+        "stream_seeded": 0,
+        "stream_groups_planned": 0,
+        "stream_groups_attempted": 0,
+        "directional_failure": null,
+        "incremental_reads": 0,
+        "cold_reads": 1103,
+        "elapsed_ms": 254413.04748799995,
+        "discovery_status": "OK",
+        "discovery_source": "v1_contract_detail"
+      },
+      "OKX": {
+        "stage1_requests": 543,
+        "stage2_requests": 0,
+        "quote_requests": 0,
+        "proxy_requests": 0,
+        "bytes": 1786531,
+        "content_length_bytes": 0,
+        "content_length_unknown": 543,
+        "rate_limits": 0,
+        "errors": 0,
+        "cache_hits": 0,
+        "stream_connections": 0,
+        "stream_frames": 0,
+        "stream_bytes": 0,
+        "stream_hits": 0,
+        "stream_seeded": 0,
+        "stream_groups_planned": 0,
+        "stream_groups_attempted": 0,
+        "directional_failure": null,
+        "incremental_reads": 0,
+        "cold_reads": 542,
+        "elapsed_ms": 101154.00001999986,
+        "discovery_status": "OK",
+        "discovery_source": "v5_instruments"
+      }
+    },
+    "acquisition_resources": {
+      "wall_ms": 93903,
+      "cpu_ms": 7568.288,
+      "peak_rss_mib": 151.265625
+    },
+    "strategy_resources": {
+      "wall_ms": 127,
+      "cpu_ms": 143.122,
+      "peak_rss_mib": 180.4453125
+    },
+    "finished_at": 1797223481551,
+    "source_hash": "14dc89397e50b0f54ef04dd98d341d5468b0cc9b2e315e36f1bb77f11ad6b311",
+    "resources": {
+      "wall_ms": 12590,
+      "cpu_ms": 274.646,
+      "peak_rss_mib": 180.4453125
+    },
+    "cache": {
+      "restored": 0,
+      "previous_bar": null,
+      "saved": 4136,
+      "bytes": 12078273
+    }
+  },
+  "checkpoint_size": {
+    "bar": 1797222900000,
+    "rows": 4136,
+    "raw_bytes": 12078273,
+    "gzip_bytes": 1744059,
+    "within_private_store_limit": true
+  }
+}

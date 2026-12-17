@@ -1,0 +1,25 @@
+name: Real multi-exchange native candle coverage probe
+on:
+  push:
+    branches: [feat/distributed-5m-orchestration-20261214]
+    paths: ['.github/workflows/real-market-stream-coverage.yml','cloudflare/six-exchange-scanner/scripts/real-market-stream-coverage.mjs']
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-distributed-validation
+  cancel-in-progress: false
+jobs:
+  research:
+    if: github.run_attempt == 1 && github.event.head_commit.message == 'Authorize one bounded real multi-exchange candle coverage probe'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --check cloudflare/six-exchange-scanner/scripts/real-market-stream-coverage.mjs
+      - run: node cloudflare/six-exchange-scanner/scripts/real-market-stream-coverage.mjs

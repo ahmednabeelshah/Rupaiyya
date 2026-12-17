@@ -1,0 +1,34 @@
+name: Distributed scanner one-shot live validation
+on:
+  push:
+    branches: [feat/distributed-5m-orchestration-20261214]
+    paths: ['.github/workflows/distributed-scanner-one-shot.yml']
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-distributed-validation
+  cancel-in-progress: false
+jobs:
+  live:
+    if: github.run_attempt == 1 && github.event.head_commit.message == 'Authorize one bounded live checkpoint sizing probe'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Distributed stage regression
+        run: node --test cloudflare/six-exchange-scanner/test/distributed-cycle.test.mjs
+      - name: Bounded live development checkpoint probe
+        run: |
+          set -euo pipefail
+          umask 077
+          cache_dir="$(mktemp -d "${RUNNER_TEMP}/scanner-live.XXXXXX")"
+          trap 'rm -rf -- "$cache_dir"' EXIT
+          timeout 430s node cloudflare/six-exchange-scanner/scripts/distributed-cycle.mjs live "$cache_dir/state.json"
+          if test -f "$cache_dir/state.json"; then
+            node -e 'const fs=require("node:fs"),z=require("node:zlib"),c=require("node:crypto"),a=require("node:assert/strict");const bytes=fs.readFileSync(process.argv[1]);const env=JSON.parse(bytes);a.equal(env.payload.fixture,false);a.equal(c.createHash("sha256").update(JSON.stringify(env.payload)).digest("hex"),env.digest);const gzip=z.gzipSync(bytes);a.deepEqual(z.gunzipSync(gzip),bytes);console.log("LIVE_CHECKPOINT_SIZE "+JSON.stringify({bar:env.payload.bar,rows:env.payload.rows.length,raw_bytes:bytes.length,gzip_bytes:gzip.length,within_private_store_limit:gzip.length<=8*1024*1024}));' "$cache_dir/state.json"
+          fi

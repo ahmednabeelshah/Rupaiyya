@@ -1,0 +1,49 @@
+name: Private history connection preflight
+on:
+  push:
+    branches: [feat/distributed-5m-orchestration-20261214]
+    paths: ['.github/workflows/private-history-connection-preflight.yml']
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-history-connection-preflight
+  cancel-in-progress: false
+jobs:
+  connection:
+    if: github.event.head_commit.message == 'Check private history runner connections'
+    runs-on: ubuntu-latest
+    environment: scanner-checkpoint-validation
+    timeout-minutes: 3
+    env:
+      PGHOST: ${{ vars.SCANNER_CHECKPOINT_PGHOST }}
+      SCANNER_CHECKPOINT_PROJECT_REF: ${{ vars.SCANNER_CHECKPOINT_PROJECT_REF }}
+      PGPORT: ${{ vars.SCANNER_CHECKPOINT_PGPORT }}
+      PGDATABASE: postgres
+      PGSSLMODE: verify-full
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Credential presence and scoped manifest read only
+        env:
+          CA: ${{ secrets.SCANNER_CHECKPOINT_CA }}
+          WRITER_PASSWORD: ${{ secrets.SCANNER_CHECKPOINT_JOURNAL_PASSWORD }}
+          READER_PASSWORD: ${{ secrets.SCANNER_CHECKPOINT_RECOVERY_PASSWORD }}
+          BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$(mktemp -d)"
+          trap 'rm -rf -- "$d"' EXIT
+          export PGSSLROOTCERT="$d/ca.pem"
+          if [ -n "$BLOB_READ_WRITE_TOKEN" ]; then echo 'blob_secret_present=true'; else echo 'blob_secret_present=false'; fi
+          test -n "$CA" && test -n "$WRITER_PASSWORD" && test -n "$READER_PASSWORD"
+          printf '%s\n' "$CA" > "$PGSSLROOTCERT"
+          PGUSER=scanner_checkpoint_journal_writer_v1 PGPASSWORD="$WRITER_PASSWORD" node --input-type=module -e 'import {postgresHistoryManifest} from "./cloudflare/six-exchange-scanner/scripts/history-storage-adapters.mjs";const h=await postgresHistoryManifest({access:"write",grantId:1}).head();if(!Number.isSafeInteger(h)||h<0)process.exit(1);console.log("writer_manifest_head="+h)'
+          PGUSER=scanner_checkpoint_live_runner_v1 PGPASSWORD="$READER_PASSWORD" node --input-type=module -e 'import {postgresHistoryManifest} from "./cloudflare/six-exchange-scanner/scripts/history-storage-adapters.mjs";const h=await postgresHistoryManifest({access:"read"}).head();if(!Number.isSafeInteger(h)||h<0)process.exit(1);console.log("reader_manifest_head="+h)'
+          if [ -z "$BLOB_READ_WRITE_TOKEN" ]; then echo '::error::Configure BLOB_READ_WRITE_TOKEN in scanner-checkpoint-validation environment'; exit 1; fi
+          echo 'Connection prerequisites present; no Blob object access or database mutation attempted.'

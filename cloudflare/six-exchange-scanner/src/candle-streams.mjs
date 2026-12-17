@@ -3,7 +3,7 @@ import { STEP_MS, normalizeNativeCandle } from "./core.mjs";
 // Only feeds with an explicit native closed-window flag. Other venues stay on
 // verified REST until an independently reconciled decoder is available.
 export const CLOSED_CANDLE_ENDPOINTS=Object.freeze({
-  BINANCE:"wss://fstream.binance.com/ws",
+  BINANCE:"wss://fstream.binance.com/market/ws",
   OKX:"wss://ws.okx.com/ws/v5/business",
   GATE:"wss://fx-ws.gateio.ws/v4/ws/usdt",
 });

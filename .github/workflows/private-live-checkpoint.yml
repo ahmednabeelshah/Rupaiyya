@@ -1,0 +1,169 @@
+# Owner-authorized bounded generation 2; current Free-tier headroom verified.
+name: Private incremental live checkpoint acceptance
+on:
+  push:
+    branches: [feat/distributed-5m-orchestration-20261214]
+    paths: ['.github/workflows/private-live-checkpoint.yml']
+permissions:
+  contents: read
+concurrency:
+  group: rupaiyya-distributed-validation
+  cancel-in-progress: false
+env:
+  SCANNER_VALIDATION_GENERATION: '2'
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test cloudflare/six-exchange-scanner/test/incremental-checkpoint.test.mjs cloudflare/six-exchange-scanner/test/checkpoint-recovery.test.mjs cloudflare/six-exchange-scanner/test/distributed-cycle.test.mjs cloudflare/six-exchange-scanner/test/scoped-postgres.test.mjs cloudflare/six-exchange-scanner/test/checkpoint-live-seed.test.mjs
+  seed:
+    if: github.run_attempt == 1 && github.event.head_commit.message == 'Authorize private validation generation 2 once'
+    needs: regression
+    runs-on: ubuntu-latest
+    environment: scanner-checkpoint-validation
+    timeout-minutes: 10
+    outputs:
+      bar: ${{ steps.seed.outputs.bar }}
+      windows: ${{ steps.seed.outputs.windows }}
+      digest: ${{ steps.seed.outputs.digest }}
+      packed: ${{ steps.seed.outputs.packed }}
+    env:
+      PGHOST: ${{ vars.SCANNER_CHECKPOINT_PGHOST }}
+      SCANNER_CHECKPOINT_PROJECT_REF: ${{ vars.SCANNER_CHECKPOINT_PROJECT_REF }}
+      PGPORT: ${{ vars.SCANNER_CHECKPOINT_PGPORT }}
+      PGDATABASE: postgres
+      PGSSLMODE: verify-full
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Scoped credentials and empty live row preflight
+        env:
+          CA: ${{ secrets.SCANNER_CHECKPOINT_CA }}
+          SEED_PASSWORD: ${{ secrets.SCANNER_CHECKPOINT_JOURNAL_PASSWORD }}
+          RECOVERY_PASSWORD: ${{ secrets.SCANNER_CHECKPOINT_RECOVERY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export PGSSLROOTCERT="$RUNNER_TEMP/scanner-ca.pem"
+          test -n "$CA" && test -n "$SEED_PASSWORD" && test -n "$RECOVERY_PASSWORD"
+          printf '%s\n' "$CA" > "$PGSSLROOTCERT"
+          command -v psql
+          PGUSER=scanner_checkpoint_journal_writer_v1 PGPASSWORD="$SEED_PASSWORD" node cloudflare/six-exchange-scanner/scripts/journal-acceptance.mjs writer-preflight
+          PGUSER=scanner_checkpoint_live_runner_v1 PGPASSWORD="$RECOVERY_PASSWORD" node cloudflare/six-exchange-scanner/scripts/journal-acceptance.mjs reader-preflight
+      - name: One live cycle and private insert
+        id: seed
+        env:
+          PGUSER: scanner_checkpoint_journal_writer_v1
+          PGPASSWORD: ${{ secrets.SCANNER_CHECKPOINT_JOURNAL_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export PGSSLROOTCERT="$RUNNER_TEMP/scanner-ca.pem"
+          d="$(mktemp -d)"
+          trap 'rm -rf -- "$d"' EXIT
+          env -u PGPASSWORD timeout 430s node cloudflare/six-exchange-scanner/scripts/distributed-cycle.mjs live "$d/state.json"
+          test -f "$d/state.json"
+          node cloudflare/six-exchange-scanner/scripts/journal-acceptance.mjs seed "$d/state.json" | tee "$d/seed.json"
+          node -e 'const x=require(process.argv[1]);if(x.generation!==Number(process.env.SCANNER_VALIDATION_GENERATION)||x.status!=="persisted"||x.revision!==1||!Number.isSafeInteger(x.packed_bytes)||x.packed_bytes<1||x.packed_bytes>2097152||x.publish_enabled!==false)process.exit(1);console.log("bar="+x.bar+"\nwindows="+x.windows+"\ndigest="+x.digest+"\npacked="+x.packed_bytes)' "$d/seed.json" >> "$GITHUB_OUTPUT"
+  recover-next:
+    if: github.run_attempt == 1
+    needs: seed
+    outputs:
+      bar: ${{ steps.advance.outputs.bar }}
+      digest: ${{ steps.advance.outputs.digest }}
+      packed: ${{ steps.advance.outputs.packed }}
+    runs-on: ubuntu-latest
+    environment: scanner-checkpoint-validation
+    timeout-minutes: 10
+    env:
+      PGHOST: ${{ vars.SCANNER_CHECKPOINT_PGHOST }}
+      SCANNER_CHECKPOINT_PROJECT_REF: ${{ vars.SCANNER_CHECKPOINT_PROJECT_REF }}
+      PGPORT: ${{ vars.SCANNER_CHECKPOINT_PGPORT }}
+      PGDATABASE: postgres
+      PGSSLMODE: verify-full
+      PGUSER: scanner_checkpoint_live_runner_v1
+      EXPECTED_BAR: ${{ needs.seed.outputs.bar }}
+      EXPECTED_WINDOWS: ${{ needs.seed.outputs.windows }}
+      EXPECTED_PACKED: ${{ needs.seed.outputs.packed }}
+      EXPECTED_DIGEST: ${{ needs.seed.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Recover privately and attempt exact next cycle
+        id: advance
+        env:
+          CA: ${{ secrets.SCANNER_CHECKPOINT_CA }}
+          PGPASSWORD: ${{ secrets.SCANNER_CHECKPOINT_RECOVERY_PASSWORD }}
+          WRITER_PASSWORD: ${{ secrets.SCANNER_CHECKPOINT_JOURNAL_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export PGSSLROOTCERT="$RUNNER_TEMP/scanner-ca.pem"
+          test -n "$CA" && test -n "$PGPASSWORD"
+          printf '%s\n' "$CA" > "$PGSSLROOTCERT"
+          d="$(mktemp -d)"
+          trap 'rm -rf -- "$d" "$PGSSLROOTCERT"' EXIT
+          node cloudflare/six-exchange-scanner/scripts/journal-acceptance.mjs recover 1 "$EXPECTED_BAR" "$d/state.json" | tee "$d/recovery.json"
+          node -e 'const x=require(process.argv[1]);if(x.generation!==Number(process.env.SCANNER_VALIDATION_GENERATION)||x.status!=="recovered"||x.revision!==1||x.windows!==Number(process.env.EXPECTED_WINDOWS)||x.transferred_bytes!==Number(process.env.EXPECTED_PACKED)||x.digest!==process.env.EXPECTED_DIGEST||x.publish_enabled!==false)process.exit(1)' "$d/recovery.json"
+          cp "$d/state.json" "$d/prior.json"
+          env -u PGPASSWORD -u CA -u WRITER_PASSWORD timeout 430s node cloudflare/six-exchange-scanner/scripts/distributed-cycle.mjs live-next "$d/state.json" "$EXPECTED_BAR"
+          PGUSER=scanner_checkpoint_journal_writer_v1 PGPASSWORD="$WRITER_PASSWORD" node cloudflare/six-exchange-scanner/scripts/journal-acceptance.mjs advance "$d/state.json" "$d/prior.json" | tee "$d/advance.json"
+          node -e 'const x=require(process.argv[1]);if(x.generation!==Number(process.env.SCANNER_VALIDATION_GENERATION)||x.status!=="persisted"||x.revision!==2||x.kind!=="delta"||!Number.isSafeInteger(x.packed_bytes)||x.packed_bytes<1||x.packed_bytes>131072||x.bar!==Number(process.env.EXPECTED_BAR)+300000||x.publish_enabled!==false)process.exit(1);console.log("bar="+x.bar+"\ndigest="+x.digest+"\npacked="+x.packed_bytes)' "$d/advance.json" >> "$GITHUB_OUTPUT"
+
+  verify-durable-delta:
+    if: github.run_attempt == 1
+    needs: [seed, recover-next]
+    runs-on: ubuntu-latest
+    environment: scanner-checkpoint-validation
+    timeout-minutes: 3
+    env:
+      PGHOST: ${{ vars.SCANNER_CHECKPOINT_PGHOST }}
+      SCANNER_CHECKPOINT_PROJECT_REF: ${{ vars.SCANNER_CHECKPOINT_PROJECT_REF }}
+      PGPORT: ${{ vars.SCANNER_CHECKPOINT_PGPORT }}
+      PGDATABASE: postgres
+      PGSSLMODE: verify-full
+      PGUSER: scanner_checkpoint_live_runner_v1
+      EXPECTED_BAR: ${{ needs.recover-next.outputs.bar }}
+      EXPECTED_DIGEST: ${{ needs.recover-next.outputs.digest }}
+      EXPECTED_SEED_PACKED: ${{ needs.seed.outputs.packed }}
+      EXPECTED_DELTA_PACKED: ${{ needs.recover-next.outputs.packed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Cold recover snapshot plus delta on third runner
+        env:
+          CA: ${{ secrets.SCANNER_CHECKPOINT_CA }}
+          PGPASSWORD: ${{ secrets.SCANNER_CHECKPOINT_RECOVERY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$(mktemp -d)"
+          trap 'rm -rf -- "$d"' EXIT
+          export PGSSLROOTCERT="$d/ca.pem"
+          test -n "$CA" && test -n "$PGPASSWORD"
+          printf '%s\n' "$CA" > "$PGSSLROOTCERT"
+          node cloudflare/six-exchange-scanner/scripts/journal-acceptance.mjs recover 2 "$EXPECTED_BAR" "$d/state.json" | tee "$d/report.json"
+          node -e 'const x=require(process.argv[1]);if(x.generation!==Number(process.env.SCANNER_VALIDATION_GENERATION)||x.status!=="recovered"||x.revision!==2||x.transferred_bytes!==Number(process.env.EXPECTED_SEED_PACKED)+Number(process.env.EXPECTED_DELTA_PACKED)||x.digest!==process.env.EXPECTED_DIGEST||x.publish_enabled!==false)process.exit(1)' "$d/report.json"
