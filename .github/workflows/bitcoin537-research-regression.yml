@@ -1,0 +1,26 @@
+name: Bitcoin537 research engine regression
+on:
+  pull_request:
+    paths:
+      - 'research/bitcoin537/**'
+      - 'tests/test_bitcoin537_engine.py'
+      - 'scanner_5m.py'
+      - '.github/workflows/bitcoin537-research-regression.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate source and imports without external services
+        run: |
+          python -m compileall -q research/bitcoin537
+          python -m py_compile scanner_5m.py
+      - name: Synthetic-only research engine tests
+        run: python -m unittest tests.test_bitcoin537_engine -v
