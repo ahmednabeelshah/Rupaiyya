@@ -439,7 +439,8 @@ IMPLEMENTED = {
 
 
 def evaluate(symbol: str, feeds: Mapping[str, Mapping[str, Sequence]],
-             asof_ms: int, zones: Sequence[dict] = ()) -> dict:
+             asof_ms: int, zones: Sequence[dict] = (),
+             provenance: Mapping[str, dict] | None = None) -> dict:
     """Evaluate all 27 catalogued families. Unavailable data blocks models.
 
     feeds = {"5m": {"BTCUSDT": [Binance klines], ...},
@@ -459,6 +460,21 @@ def evaluate(symbol: str, feeds: Mapping[str, Mapping[str, Sequence]],
                 cache[(tf,name)]=normalize(raw,tf,asof_ms)
             except (ValueError,TypeError,KeyError) as exc:
                 errors[f"{tf}:{name}"]=str(exc)
+    # Dominance is market-cap share, NOT exchange price, turnover share or an
+    # equal-weight inverse basket.  Require an explicit authorized source and
+    # as-of publication timestamp; otherwise fail closed.
+    for name in ("USDT.D", "BTC.D"):
+        key=("30m",name)
+        if key not in cache:
+            continue
+        p=(provenance or {}).get(name, {})
+        last_close=cache[key][-1].t+TF["30m"]
+        if (p.get("source") not in (f"CRYPTOCAP:{name}", "LICENSED_MARKET_CAP_DOMINANCE")
+                or p.get("authorized") is not True
+                or type(p.get("last_available_ms")) is not int
+                or not last_close<=p["last_available_ms"]<=asof_ms):
+            del cache[key]
+            errors[f"30m:{name}"]="DOMINANCE_PROVENANCE_OR_AVAILABILITY_UNVERIFIED"
     def get(tf,name,min_len):
         b=cache.get((tf,name),[])
         if len(b)<min_len:
