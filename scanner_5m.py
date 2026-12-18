@@ -505,6 +505,10 @@ def scan_5m_signals(params: dict, publish=False, now_ms=None, experimental=False
     bucket = now_ms // STEP_MS
     evidence = []
     candidates = []
+    # Independent, disabled-by-default Bitcoin537 research observation.
+    # Never fed to candidate ranking, publication, notifications or orders.
+    bitcoin537_shadow = os.environ.get("BITCOIN537_RESEARCH_SHADOW", "").strip().lower() == "true"
+    bitcoin537_observations = []
     stats = dict(mode=("EXPERIMENTAL_LIVE" if experimental else "LIVE") if publish else "DIAGNOSTIC", configured=len(params["symbols"]),
                  scanned=0, request_failed=0, invalid_or_stale=0, duplicate=0,
                  rejected_volume=0, rejected_taker_ratio=0, invalid_levels=0,
@@ -530,6 +534,15 @@ def scan_5m_signals(params: dict, publish=False, now_ms=None, experimental=False
             evidence.append({"symbol":sym, "decision":fetch_status})
             continue
         stats["scanned"] += 1
+        if bitcoin537_shadow:
+            try:
+                from research.bitcoin537.bridge import shadow_review
+                bitcoin537_observations.append(shadow_review(sym, closed, now_ms))
+            except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
+                bitcoin537_observations.append({
+                    "symbol": sym, "error": type(exc).__name__,
+                    "orders_enabled": False,
+                })
         last = closed[-1]
         vols = [float(k[5]) for k in closed[:-1]]
         mean_v = sum(vols) / len(vols)
@@ -632,6 +645,13 @@ def scan_5m_signals(params: dict, publish=False, now_ms=None, experimental=False
                                         created_at=payload["created_at"], expires_at=payload["expires_at"])
                         label = "EXPERIMENTAL / UNVALIDATED — " if experimental else ""
                         send_telegram(f"⚡ {label}<b>{side} {sym}</b> (5m)\nEntry: <code>{entry}</code>\nSL: <code>{sl}</code> | TP1: <code>{tp1}</code> | TP2: <code>{tp2}</code>")
+    if bitcoin537_shadow:
+        # Only records evaluated research hypotheses. Dominance/HTF unavailable
+        # from the 24-bar Binance 5m feed are explicitly BLOCKED, not negative.
+        print("BITCOIN537_RESEARCH_EVIDENCE", json.dumps({
+            "bucket": bucket, "mode": "RESEARCH_ONLY_NO_PUBLICATION",
+            "symbols": bitcoin537_observations,
+        }, sort_keys=True, allow_nan=False), flush=True)
     # GitHub retains these per-bar observations; no trades or personal data in evidence.
     print("SCANNER_5M_EVIDENCE", json.dumps({"bucket": bucket, "params": {k:v for k,v in params.items() if k in DEFAULT_PARAMS and k != "symbols"}, "markets": evidence}, sort_keys=True, allow_nan=False), flush=True)
     print("SCANNER_5M_RESULT", json.dumps(stats, sort_keys=True), flush=True)
