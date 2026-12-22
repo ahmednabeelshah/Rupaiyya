@@ -122,8 +122,29 @@ def advance(store, position, plan, events, quote, now_ms):
             store.record(position, "expired", now_ms, {"reason": "plan_expired_without_entry"})
             return "expired"
         if quote and quote["received_at"] > int(datetime.fromisoformat(events["armed"]["event_at"].replace("Z", "+00:00")).timestamp() * 1000):
+            # A delayed approval must not create an entry after the original
+            # stop or first target has already been reached. Do not re-anchor
+            # the plan or manufacture a historical fill.
+            price = float(quote["price"])
+            entry, sl, tp1, tp2 = (float(plan[k]) for k in ("entry", "sl", "tp1", "tp2"))
+            side = plan["side"]
+            valid_levels = (all(math.isfinite(v) and v > 0 for v in (entry, sl, tp1, tp2))
+                            and ((side == "LONG" and sl < entry < tp1 < tp2)
+                                 or (side == "SHORT" and tp2 < tp1 < entry < sl)))
+            if not valid_levels:
+                raise ValueError("Invalid paper plan levels")
+            stopped = price <= sl if side == "LONG" else price >= sl
+            target_passed = price >= tp1 if side == "LONG" else price <= tp1
+            if stopped or target_passed:
+                store.record(position, "expired", int(quote["received_at"]), {
+                    "reason": "entry_at_or_beyond_stop" if stopped else "entry_at_or_beyond_tp1",
+                    "observed_price": price, "planned_entry": entry,
+                    "sl": sl, "tp1": tp1, "quote_at": int(quote["received_at"]),
+                    "venues": sorted(set(quote["venues"])),
+                })
+                return "expired"
             store.record(position, "entry", int(quote["received_at"]), {
-                "price": quote["price"], "venues": sorted(set(quote["venues"])),
+                "price": price, "venues": sorted(set(quote["venues"])),
                 "quote_at": int(quote["received_at"]), "fill_assumption": "FIRST_FRESH_OBSERVED_QUOTE",
             })
             return "entry"
@@ -193,6 +214,31 @@ def self_test():
     quote = {"price": 100, "received_at": 101_000, "venues": ["A", "B", "C"]}
     assert advance(store, position, plan, armed, quote, 101_000) == "entry"
     assert store.calls[-1][1] == "entry"
+    # Both directions and exact boundaries must reject without an entry/P&L.
+    for side, levels in (
+        ("LONG", (99.4, 100.6, 101.2)),
+        ("SHORT", (100.6, 99.4, 98.8)),
+    ):
+        sl, tp1, tp2 = levels
+        candidate = {**plan, "side": side, "sl": sl, "tp1": tp1, "tp2": tp2}
+        d = 1 if side == "LONG" else -1
+        for observed, reason in (
+            (sl, "entry_at_or_beyond_stop"),
+            (sl - d * 0.1, "entry_at_or_beyond_stop"),
+            (tp1, "entry_at_or_beyond_tp1"),
+            (tp1 + d * 0.1, "entry_at_or_beyond_tp1"),
+        ):
+            probe = Recorder()
+            assert advance(probe, position, candidate, armed, {**quote, "price": observed}, 101_000) == "expired"
+            assert len(probe.calls) == 1 and probe.calls[0][1] == "expired"
+            assert probe.calls[0][3]["reason"] == reason and len(probe.calls[0]) == 4
+        for observed in (100 - d * 0.1, 100 + d * 0.1):
+            probe = Recorder()
+            assert advance(probe, position, candidate, armed, {**quote, "price": observed}, 101_000) == "entry"
+            assert probe.calls[0][3]["price"] == observed
+    probe = Recorder()
+    assert advance(probe, position, plan, armed, {**quote, "received_at": 100_000}, 101_000) == "waiting_for_quote"
+    assert not probe.calls
     position["state"] = "open"
     entered = {**armed, "entry": {"event_at": timestamp(101_000), "details": {"price": 100, "quote_at": 101_000}}}
     assert advance(store, position, plan, entered, quote, 102_000) == "waiting_for_new_quote"
