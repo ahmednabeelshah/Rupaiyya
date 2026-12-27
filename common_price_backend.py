@@ -62,12 +62,15 @@ def common_prices(catalogue, now_ms):
     return output
 
 
-def main():
-    import sbdocs
+def price_documents(catalogue, now_ms):
+    """Build the scanner_common_prices/scanner_health documents from a catalogue.
 
-    doc = sbdocs.read("app_state", "catalogue")
-    now_ms = time.time_ns() // 1_000_000
-    prices = common_prices(json.loads(doc.get("json") or "{}"), now_ms)
+    Pure function so market_refresh.py can publish these from the catalogue it
+    already holds in memory instead of re-reading the ~850 KB document from
+    Supabase every five minutes (the dominant egress cost). Document formats
+    are unchanged.
+    """
+    prices = common_prices(catalogue, now_ms)
     status = "COMMON_PRICE_READY" if prices else "COMMON_PRICE_UNAVAILABLE"
     payload = {"mode": "REFERENCE_ONLY", "updated_at": now_ms, "prices": prices}
     price_doc = {"json": json.dumps(payload, allow_nan=False), "updated_at": now_ms // 1000}
@@ -76,6 +79,33 @@ def main():
         "quote_count": len(prices), "signal_generation": "PAUSED_PENDING_VALIDATION",
         **({"last_success_at": now_ms // 1000} if prices else {}),
     }
+    return price_doc, health_doc, prices
+
+
+def main():
+    import sbdocs
+
+    # market_refresh.py now publishes common prices from its in-memory
+    # catalogue. If fresh prices already exist, skip re-reading the ~850 KB
+    # catalogue document (the dominant egress cost). The scalp_5m step that
+    # runs this script cannot be removed via the GitHub App (no workflows
+    # permission), so this guard makes it a small read instead. If prices
+    # are stale or missing, fall through to the original catalogue path.
+    existing = sbdocs.read("app_state", "scanner_common_prices")
+    updated_at = existing.get("updated_at")
+    if isinstance(updated_at, (int, float)) and 0 <= time.time() - updated_at <= 600:
+        try:
+            if json.loads(existing.get("json") or "{}").get("prices"):
+                print("FINAL", json.dumps({"status": "COMMON_PRICE_ALREADY_FRESH",
+                                            "signal_writes": 0}))
+                return
+        except (ValueError, TypeError):
+            pass
+
+    doc = sbdocs.read("app_state", "catalogue")
+    now_ms = time.time_ns() // 1_000_000
+    price_doc, health_doc, prices = price_documents(json.loads(doc.get("json") or "{}"), now_ms)
+    status = health_doc["status"]
     sbdocs.write_many([("app_state", "scanner_common_prices", price_doc, False),
                        ("app_state", "scanner_health", health_doc, False)])
 

@@ -86,6 +86,12 @@ def publish(data):
 
 
 def main():
+    # Duplicate-schedule guard: scalp_5m already calls this workflow every
+    # five minutes; the standalone cron only doubles egress. See
+    # sbdocs.standalone_schedule_run.
+    if sbdocs.standalone_schedule_run("Rupaiyya News Refresh"):
+        print("Standalone news refresh schedule skipped; scalp_5m owns the cadence")
+        return
     now = int(time.time())
     previous = sbdocs.read("app_state", "news")
     try:
