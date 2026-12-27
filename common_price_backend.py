@@ -85,6 +85,23 @@ def price_documents(catalogue, now_ms):
 def main():
     import sbdocs
 
+    # market_refresh.py now publishes common prices from its in-memory
+    # catalogue. If fresh prices already exist, skip re-reading the ~850 KB
+    # catalogue document (the dominant egress cost). The scalp_5m step that
+    # runs this script cannot be removed via the GitHub App (no workflows
+    # permission), so this guard makes it a small read instead. If prices
+    # are stale or missing, fall through to the original catalogue path.
+    existing = sbdocs.read("app_state", "scanner_common_prices")
+    updated_at = existing.get("updated_at")
+    if isinstance(updated_at, (int, float)) and 0 <= time.time() - updated_at <= 600:
+        try:
+            if json.loads(existing.get("json") or "{}").get("prices"):
+                print("FINAL", json.dumps({"status": "COMMON_PRICE_ALREADY_FRESH",
+                                            "signal_writes": 0}))
+                return
+        except (ValueError, TypeError):
+            pass
+
     doc = sbdocs.read("app_state", "catalogue")
     now_ms = time.time_ns() // 1_000_000
     price_doc, health_doc, prices = price_documents(json.loads(doc.get("json") or "{}"), now_ms)

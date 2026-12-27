@@ -114,6 +114,21 @@ def write(collection, doc_id, payload, merge=True):
     write_many([(collection, doc_id, payload, merge)])
 
 
+def standalone_schedule_run(own_workflow_name):
+    """True when this process is the workflow's own standalone cron run.
+
+    market_refresh/news_refresh have standalone 5-minute crons AND are called
+    as reusable workflows by scalp_5m, so refreshes ran every 2-3 minutes and
+    doubled Supabase egress. The GitHub App cannot edit workflow files
+    (403 on tree creation), so the duplicate standalone schedule is skipped
+    here instead: for reusable-workflow calls GITHUB_WORKFLOW is the caller
+    workflow's name, while a standalone cron run carries the workflow's own
+    name. Push/workflow_dispatch runs are unaffected.
+    """
+    return (os.environ.get("GITHUB_EVENT_NAME") == "schedule"
+            and os.environ.get("GITHUB_WORKFLOW") == own_workflow_name)
+
+
 def firestore_best_effort(label, action):
     """Run a Firestore action; never let quota or outage errors fail the job."""
     try:

@@ -108,22 +108,38 @@ class WorkflowWiring(unittest.TestCase):
         self.assertIn("put('scanner_common_prices',price_doc,False)", source)
         self.assertIn("put('scanner_health',health_doc,False)", source)
 
-    def test_scalp_no_longer_rereads_catalogue_for_prices(self):
-        self.assertNotIn("python common_price_backend.py",
-                         read_repo(".github/workflows/scalp_5m.yml"))
+    def test_common_price_step_skips_when_prices_fresh(self):
+        # The scalp_5m step still runs (GitHub App cannot edit workflows), but
+        # it must not re-read the catalogue when market_refresh just published.
+        source = read_repo("common_price_backend.py")
+        self.assertIn("COMMON_PRICE_ALREADY_FRESH", source)
+        self.assertLess(source.index("scanner_common_prices"),
+                        source.index('sbdocs.read("app_state", "catalogue")'))
 
-    def test_no_duplicate_standalone_refresh_crons(self):
-        for path in (".github/workflows/market_refresh.yml",
-                     ".github/workflows/news_refresh.yml"):
-            source = read_repo(path)
-            active = "\n".join(line for line in source.splitlines()
-                               if not line.lstrip().startswith("#"))
-            self.assertNotIn("schedule:", active, path)
-            self.assertNotIn("cron:", active, path)
-            self.assertIn("workflow_call:", source, path)
-        scalp = read_repo(".github/workflows/scalp_5m.yml")
-        self.assertIn("uses: ./.github/workflows/market_refresh.yml", scalp)
-        self.assertIn("uses: ./.github/workflows/news_refresh.yml", scalp)
+    def test_standalone_schedule_guard(self):
+        cases = [
+            # Standalone cron: skip.
+            ({"GITHUB_EVENT_NAME": "schedule",
+              "GITHUB_WORKFLOW": "Rupaiyya Market Refresh"}, True),
+            # Reusable call from scalp_5m: caller name, must run.
+            ({"GITHUB_EVENT_NAME": "schedule",
+              "GITHUB_WORKFLOW": "Rupaiyya 5m Scalp Scanner"}, False),
+            # Manual/push runs of the standalone workflow: must run.
+            ({"GITHUB_EVENT_NAME": "workflow_dispatch",
+              "GITHUB_WORKFLOW": "Rupaiyya Market Refresh"}, False),
+            ({"GITHUB_EVENT_NAME": "push",
+              "GITHUB_WORKFLOW": "Rupaiyya Market Refresh"}, False),
+            ({}, False),
+        ]
+        for env, expected in cases:
+            with patch.dict("os.environ", env, clear=True):
+                self.assertEqual(
+                    sbdocs.standalone_schedule_run("Rupaiyya Market Refresh"),
+                    expected, env)
+        self.assertIn("standalone_schedule_run('Rupaiyya Market Refresh')",
+                      read_repo("market_refresh.py"))
+        self.assertIn('standalone_schedule_run("Rupaiyya News Refresh")',
+                      read_repo("news_refresh.py"))
 
     def test_edge_function_caching_and_gzip(self):
         source = read_repo("supabase/functions/rupaiyya-market-read/index.ts")

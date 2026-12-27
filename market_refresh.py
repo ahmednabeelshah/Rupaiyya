@@ -97,6 +97,12 @@ def put(doc,data,merge=True):
     sbdocs.write('app_state',doc,data,merge); firestore_set(doc,data,merge)
 
 def main():
+    # Duplicate-schedule guard: scalp_5m already calls this workflow every
+    # five minutes; the standalone cron only doubles egress. See
+    # sbdocs.standalone_schedule_run.
+    if sbdocs.standalone_schedule_run('Rupaiyya Market Refresh'):
+        print('Standalone market refresh schedule skipped; scalp_5m owns the cadence')
+        return
     tasks=[(name,kind,ids[i]) for name,ids in VENUES.items() for i,kind in enumerate(('spot','futures'))]
     with ThreadPoolExecutor(max_workers=7) as pool: results=list(pool.map(venue,tasks))
     status=defaultdict(dict); rows=[]
