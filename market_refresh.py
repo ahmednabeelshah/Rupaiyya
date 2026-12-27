@@ -4,6 +4,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 import ccxt
 import sbdocs
+from common_price_backend import price_documents
 
 # Curated research universe. Unrecognized assets are withheld pending identity verification.
 NAMES = dict(x.split('=', 1) for x in ('BTC=Bitcoin|ETH=Ethereum|BNB=BNB|SOL=Solana|XRP=XRP|DOGE=Dogecoin|ADA=Cardano|AVAX=Avalanche|LINK=Chainlink|DOT=Polkadot|LTC=Litecoin|BCH=Bitcoin Cash|TRX=TRON|NEAR=NEAR Protocol|ATOM=Cosmos|APT=Aptos|ARB=Arbitrum|OP=Optimism|SUI=Sui|FIL=Filecoin|INJ=Injective|WIF=dogwifhat|RENDER=Render|AAVE=Aave|BONK=Bonk|PEPE=Pepe|SHIB=Shiba Inu|APE=ApeCoin|CRV=Curve DAO|DYDX=dYdX|ENA=Ethena|EOS=EOS|ETC=Ethereum Classic|ETHFI=ether.fi|FET=Artificial Superintelligence Alliance|FTM=Fantom|GALA=Gala|HBAR=Hedera|JUP=Jupiter|LDO=Lido DAO|MKR=Maker|ONDO=Ondo|ORDI=ORDI|SAND=The Sandbox|SEI=Sei|STX=Stacks|TAO=Bittensor|TIA=Celestia|TON=Toncoin|UNI=Uniswap|WLD=Worldcoin|XLM=Stellar|POL=Polygon|S=Sonic|PENDLE=Pendle|SKY=Sky|BGB=Bitget Token|KCS=KuCoin Token|OKB=OKB|XMR=Monero|ZEC=Zcash|ICP=Internet Computer|ALGO=Algorand|VET=VeChain|RUNE=THORChain|LRC=Loopring|XTZ=Tezos|PYTH=Pyth Network|JTO=Jito|W=Kormhole|IMX=Immutable|GRT=The Graph|COMP=Compound|SNX=Synthetix|ENS=Ethereum Name Service|AR=Arweave|MANTA=Manta Network|STRK=Starknet|ZK=ZKsync|USDC=USD Coin|USDT=Tether|DAI=Dai').split('|'))
@@ -129,6 +130,15 @@ def main():
     while len(json.dumps(cat).encode())>850000: cat['markets']=cat['markets'][:-50]
     catalogue_data=dict(json=json.dumps(cat),updated_at=NOW)
     put('catalogue',catalogue_data)
+    # Publish cross-venue reference prices from the in-memory catalogue.
+    # Previously common_price_backend.py re-read the whole ~850 KB catalogue
+    # document from Supabase every five minutes to compute these medians,
+    # which alone plausibly exceeded the 5.5 GB/month egress quota. The
+    # documents written are identical in format to that step's output.
+    price_doc,health_doc,prices=price_documents(cat,int(time.time()*1000))
+    put('scanner_common_prices',price_doc,False)
+    put('scanner_health',health_doc,False)
+    print('common_prices',health_doc['status'],len(prices))
     if composites:
         put('composite',dict(json=json.dumps(dict(updated_at=NOW*1000,prices=composites,mode='PAPER_REFERENCE')),updated_at=NOW))
         # Snapshots for research; not OHLCV, not live signals. Only one document per 5-minute bucket.

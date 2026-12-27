@@ -1,4 +1,5 @@
 """Supabase document store (primary). Firestore is optional and best-effort."""
+import gzip
 import json
 import os
 import ssl
@@ -15,7 +16,11 @@ def _headers():
     key = (os.environ.get("SUPABASE_SECRET_KEY") or "").strip()
     if not key:
         raise RuntimeError("SUPABASE_SECRET_KEY is not configured")
-    headers = {"apikey": key, "Content-Type": "application/json", "Accept": "application/json"}
+    # Accept-Encoding: large document reads (e.g. the ~850 KB catalogue) are
+    # the dominant Supabase egress cost; PostgREST replies gzip when asked.
+    # urllib does not decompress automatically, so _load_json handles it.
+    headers = {"apikey": key, "Content-Type": "application/json", "Accept": "application/json",
+               "Accept-Encoding": "gzip"}
     if not key.startswith("sb_secret_"):
         headers["Authorization"] = "Bearer " + key
     return headers
@@ -33,13 +38,23 @@ def _transient_read_error(exc):
                             RemoteDisconnected, IncompleteRead))
 
 
+def _load_json(response):
+    """Parse a JSON response body, decompressing gzip when the server used it."""
+    body = response.read()
+    headers = getattr(response, "headers", None)
+    encoding = headers.get("Content-Encoding", "") if headers is not None else ""
+    if "gzip" in encoding.lower():
+        body = gzip.decompress(body)
+    return json.loads(body)
+
+
 def _read_json(request, timeout, retry_transient=False):
     # GET only. Never replay a mutation with an ambiguous outcome.
     attempts = 3 if retry_transient and request.get_method() == "GET" else 1
     for attempt in range(attempts):
         try:
             with urlopen(request, timeout=timeout) as response:
-                return json.load(response)
+                return _load_json(response)
         except (OSError, IncompleteRead) as exc:
             if attempt + 1 == attempts or not _transient_read_error(exc):
                 raise
@@ -80,7 +95,7 @@ def read_by_field(collection, field, value, limit=500):
     request = Request(f"{URL}/rest/v1/rupaiyya_documents?select=document_id,payload&collection=eq.{quote(collection)}"
                       f"&payload->>{field}=eq.{quote(str(value), safe='')}&limit={int(limit)}", headers=_headers())
     with urlopen(request, timeout=20) as response:
-        return [(r["document_id"], r["payload"]) for r in json.load(response)]
+        return [(r["document_id"], r["payload"]) for r in _load_json(response)]
 
 
 def write_many(documents):
@@ -91,7 +106,7 @@ def write_many(documents):
         request = Request(URL + "/rest/v1/rpc/rupaiyya_write_documents", headers=_headers(),
                           data=json.dumps({"documents": chunk}, allow_nan=False).encode())
         with urlopen(request, timeout=20) as response:
-            if json.load(response) != len(chunk):
+            if _load_json(response) != len(chunk):
                 raise RuntimeError("Unexpected Supabase write count")
 
 
